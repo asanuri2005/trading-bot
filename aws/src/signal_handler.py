@@ -11,6 +11,10 @@ import pandas as pd
 from shared import experiment as exp, portfolio, runtime
 
 MIN_BARS = 210  # the 200-day trend filters, plus a buffer
+# RSI-2 works out its open positions by replaying history, and can only enter
+# once the 200-day average exists. Sixty further sessions keep those entries
+# visible. With MIN_BARS alone, any position older than about 12 was dropped.
+HISTORY_SESSIONS = 260
 MAX_DROPPED_DATES = 5  # at most one trading week across the common signal history
 HISTORY_DAYS = 640  # covers the 320-bar daily request, including exchange holidays
 PRINT_AGE = dt.timedelta(minutes=15)
@@ -76,7 +80,8 @@ def lambda_handler(event, context):
     config = dict(universe=symbols, budget=budget, cost_bps=cost_bps,
                   strategies=[s.name for s in lineup],
                   model_hash=exp.digest(models), accounting_version=4,
-                  timing="calendar_close_minus_20_aligned_v4", history_sessions=MIN_BARS,
+                  timing="calendar_close_minus_20_aligned_v5",
+                  history_sessions=HISTORY_SESSIONS, min_history_sessions=MIN_BARS,
                   max_dropped_history_dates=MAX_DROPPED_DATES)
     if exp.put_once(table, "CONFIG", "settings", config) != config:
         raise ValueError("Experiment settings changed. Use a new EXPERIMENT_ID.")
@@ -126,19 +131,22 @@ def _align_history(frames, sessions, through):
     first = max(frame.index[0] for frame in frames.values())
     end = pd.Timestamp(through)
     dates = pd.DatetimeIndex(sessions)
-    # Stop at the most recent common warm-up. Gaps outside the feature
-    # window must not consume the omission budget or change the signals.
-    dates = dates[(dates >= first) & (dates <= end)][-(MIN_BARS + MAX_DROPPED_DATES):]
+    dates = dates[(dates >= first) & (dates <= end)]
     missing = {}
     for symbol, frame in frames.items():
         if end not in frame.index:
             raise ValueError("no common fallback session")
         for day in dates.difference(frame.index):
             missing.setdefault(day, []).append(symbol)
-    if len(missing) > MAX_DROPPED_DATES:
-        raise ValueError(f"too many missing daily sessions ({len(missing)}), no batch published")
-    common = dates.drop(list(missing))[-MIN_BARS:]
+    # Read back from the endpoint and stop before one omission too many. An
+    # older gap then shortens the history, and blocks only below MIN_BARS.
+    absent = dates.isin(list(missing))
+    within_budget = absent[::-1].cumsum()[::-1] <= MAX_DROPPED_DATES
+    common = dates[within_budget & ~absent][-HISTORY_SESSIONS:]
     if len(common) < MIN_BARS:
+        if not within_budget.all():
+            raise ValueError(f"too many missing daily sessions (over {MAX_DROPPED_DATES}), "
+                             "no batch published")
         raise ValueError("insufficient common history, no batch published")
     dropped = {str(day.date()): sorted(missing[day]) for day in sorted(missing)
                if day >= common[0]}

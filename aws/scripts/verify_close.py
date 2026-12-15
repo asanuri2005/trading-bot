@@ -12,7 +12,16 @@ from shared import experiment as exp, runtime, verified_close
 from shared.alpaca import TRADING_PAPER
 
 
+def _check_correction(old, details, valuation):
+    """An unused entry may be replaced by a new one that names it."""
+    if (details.get("corrects") != old["reference"] or details["reference"] == old["reference"]
+            or old.get("valuation_date", old["date"]) != valuation):
+        raise ValueError("conflicting verified close already recorded. To replace an unused entry, "
+                         "use a new reference and name the recorded one in corrects")
+
+
 def verify_close(table, broker, details, *, apply=False, confirmation=None):
+    """Review or record one absent close. Corrections are possible until it is valued."""
     verified_close.validate(details)
     if broker.trading_base != TRADING_PAPER or details["experiment_id"] != exp.experiment_id():
         raise ValueError("paper source and matching experiment required")
@@ -31,11 +40,17 @@ def verify_close(table, broker, details, *, apply=False, confirmation=None):
             raise ValueError("review the exact evidence with --check first")
         result = dict(symbol=symbol, date=date, valuation_date=valuation,
                       adjusted_close=details["adjusted_close"], confirmation=token)
-        previous = exp.get(table, kind, date)
+        stored = table.get_item(Key=exp._key(kind, date), ConsistentRead=True).get("Item")
+        previous = json.loads(stored["payload"]) if stored else None
         if previous:
-            if previous["evidence"] != details or previous["config_hash"] != exp.digest(config):
+            if previous["config_hash"] != exp.digest(config):
                 raise ValueError("conflicting verified close already recorded")
-            return dict(result, status="recorded")
+            if previous["evidence"] == details:
+                return dict(result, status="recorded")
+            _check_correction(previous["evidence"], details, valuation)
+            result["replaces"] = previous["evidence"]["adjusted_close"]
+        elif "corrects" in details:
+            raise ValueError("no recorded close to correct")
         first = exp.first(table, "RUN", required="books")
         if not first or date < first["date"] or valuation > exp.today():
             raise ValueError("date outside started experiment")
@@ -50,12 +65,25 @@ def verify_close(table, broker, details, *, apply=False, confirmation=None):
         bars = broker.daily_bars(symbol, limit=span, adjustment="all", feed="iex")
         if not bars or any(str(b["t"])[:10] == date for b in bars):
             raise ValueError("empty source history or existing bar, review provider data")
+        result["nearby_closes"] = verified_close.nearby_closes(
+            bars, date, details["adjusted_close"], details.get("large_move_reason"))
         if not apply:
             return dict(result, status="preview")
         record = dict(evidence=details, config_hash=exp.digest(config),
                       recorded_at=exp.now().isoformat())
         item = dict(exp._key(kind, date), payload=json.dumps(record, sort_keys=True))
-        # A lost lease or concurrent valuation invalidates the reviewed insert.
+        evidence = [{"Put": dict(TableName=table.name, Item=item,
+                                 ConditionExpression="attribute_not_exists(pk)")}]
+        if previous:
+            # Swap in the correction only if the reviewed entry is still the
+            # stored one, and keep that entry as a separate audit record.
+            evidence[0]["Put"].update(ConditionExpression="#payload = :old",
+                                      ExpressionAttributeNames={"#payload": "payload"},
+                                      ExpressionAttributeValues={":old": stored["payload"]})
+            archive = exp._key(verified_close.replaced_kind(symbol), f"{date}#{exp.digest(previous)}")
+            evidence.append({"Put": dict(TableName=table.name, Item=dict(archive, payload=stored["payload"]),
+                                         ConditionExpression="attribute_not_exists(pk)")})
+        # A lost lease or concurrent valuation invalidates the reviewed write.
         table.meta.client.transact_write_items(TransactItems=[
             {"ConditionCheck": dict(TableName=table.name, Key=REPORTER_KEY,
                                     ConditionExpression="#owner = :owner AND #expires > :now",
@@ -63,7 +91,7 @@ def verify_close(table, broker, details, *, apply=False, confirmation=None):
                                     ExpressionAttributeValues={":owner": owner, ":now": int(time.time()) + 30})},
             {"ConditionCheck": dict(TableName=table.name, Key=exp._key("LEDGER", valuation),
                                     ConditionExpression="attribute_not_exists(pk)")},
-            {"Put": dict(TableName=table.name, Item=item, ConditionExpression="attribute_not_exists(pk)")},
+            *evidence,
         ])
         return dict(result, status="recorded")
     finally:

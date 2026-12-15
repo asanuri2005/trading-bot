@@ -16,7 +16,7 @@ class VerifiedCloseTests(unittest.TestCase):
         self.case.setUp()
         self.addCleanup(self.case.doCleanups)
         self.table, self.broker = self.case.table, self.case.broker
-        self.details = dict(experiment_id="test", date=MIDDLE, symbol="A", adjusted_close="25.125",
+        self.details = dict(experiment_id="test", date=MIDDLE, symbol="A", adjusted_close="19.875",
                             adjustment="all", source="private-source", reference="private-ticket",
                             operator="private-reviewer")
         with patch.object(exp, "today", return_value=FIRST):
@@ -68,7 +68,7 @@ class VerifiedCloseTests(unittest.TestCase):
         self.assertTrue(middle["no_trade"])
         previous = first["books"]["buy_and_hold"]
         mark = middle["books"]["buy_and_hold"]
-        self.assertEqual(mark["prices"]["A"], 25.125)
+        self.assertEqual(mark["prices"]["A"], 19.875)
         self.assertEqual(mark["positions"], previous["positions"])
         self.assertEqual(mark["costs"], 0)
         self.assertAlmostEqual(mark["equity"], previous["cash"] + sum(
@@ -121,7 +121,7 @@ class VerifiedCloseTests(unittest.TestCase):
     def test_stale_confirmation_conflict_and_change_during_lease(self):
         code = self.tool()["confirmation"]
         with self.assertRaises(ValueError):
-            self.tool(code, adjusted_close="35")
+            self.tool(code, adjusted_close="19.5")
         self.broker.bars["A"].insert(-1, self.missing)
         with self.assertRaises(ValueError):
             self.tool(code)
@@ -142,7 +142,7 @@ class VerifiedCloseTests(unittest.TestCase):
         exp.release_executor(self.table, "other", key=reporter.REPORTER_KEY)
         self.tool(code)
         with self.assertRaises(ValueError):
-            self.tool(adjusted_close="35")
+            self.tool(adjusted_close="19.5")
 
     def test_recovery_of_missing_prior_basis_never_edits_valued_day(self):
         self.broker.bars["A"].insert(-1, self.missing)
@@ -209,3 +209,79 @@ class VerifiedCloseTests(unittest.TestCase):
         self.assertEqual(exp.history(self.table, "RUN"), runs)
         self.assertEqual([p["date"] for p in exp.history(self.table, "PUBLISHED")], [FIRST, dates[-1]])
         self.assertFalse(self.broker.orders)
+
+    def test_preview_shows_neighbours_and_mistyped_price_needs_a_reason(self):
+        bars = {b["t"][:10]: b["c"] for b in self.broker.bars["A"]}
+        preview = self.tool()
+        self.assertEqual({d: float(p) for d, p in preview["nearby_closes"].items()},
+                         {FIRST: bars[FIRST], LAST: bars[LAST]})
+        before = copy.deepcopy(self.table.items)
+        for typo in ("198.75", "1.9875", "22.5", "17"):
+            with self.subTest(typo=typo), self.assertRaisesRegex(ValueError, f"{FIRST} .*{LAST} .*large_move_reason"):
+                self.tool(adjusted_close=typo)
+        self.assertEqual(self.table.items, before)
+        change = dict(adjusted_close="22.5", large_move_reason="private-filing")
+        self.tool(self.tool(**change)["confirmation"], **change)
+        self.assertEqual(exp.get(self.table, "VERIFIED_CLOSE#A", MIDDLE)["evidence"]["large_move_reason"],
+                         "private-filing")
+        self.assertNotIn("private-", json.dumps(self.report()))
+
+    def test_price_between_distant_neighbours_is_not_questioned(self):
+        self.broker.bars["A"][-1]["c"] = 12.0
+        self.assertEqual(self.tool(adjusted_close="15.5")["status"], "preview")
+        with self.assertRaisesRegex(ValueError, "large_move_reason"):
+            self.tool(adjusted_close="10.5")
+
+    def test_unused_close_is_replaced_atomically_and_both_versions_are_kept(self):
+        self.tool(self.tool(adjusted_close="18.975")["confirmation"], adjusted_close="18.975")
+        wrong = exp.get(self.table, "VERIFIED_CLOSE#A", MIDDLE)
+        fix = dict(reference="private-ticket-2", corrects="private-ticket")
+        for change in (dict(reference="private-ticket-2"), dict(fix, corrects="other"),
+                       dict(fix, reference="private-ticket"), dict(fix, valuation_date=LAST)):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                self.tool(**change)
+        preview = self.tool(**fix)
+        self.assertEqual(preview["replaces"], "18.975")
+        for _ in range(2):
+            self.assertEqual(self.tool(preview["confirmation"], **fix)["status"], "recorded")
+        replaced = exp.history(self.table, "VERIFIED_CLOSE_REPLACED#A")
+        self.assertEqual(replaced, [wrong])
+        data = self.report()
+        self.assertEqual(data["verified_closes"], {MIDDLE: ["A"]})
+        self.assertNotIn("private-", json.dumps(data))
+        self.assertEqual(exp.get(self.table, "LEDGER", MIDDLE)["books"]["buy_and_hold"]["prices"]["A"], 19.875)
+
+    def test_used_close_cannot_be_replaced(self):
+        self.tool(self.tool()["confirmation"])
+        fix = dict(adjusted_close="19.5", reference="private-ticket-2", corrects="private-ticket")
+        code = self.tool(**fix)["confirmation"]
+        self.report()
+        ledger = exp.history(self.table, "LEDGER")
+        for confirmation in (None, code):
+            with self.assertRaisesRegex(ValueError, "already frozen"):
+                self.tool(confirmation, **fix)
+        self.assertEqual(exp.history(self.table, "LEDGER"), ledger)
+        self.assertFalse(exp.history(self.table, "VERIFIED_CLOSE_REPLACED#A"))
+
+    def test_correction_needs_an_entry_and_loses_to_a_concurrent_change(self):
+        fix = dict(adjusted_close="19.5", reference="private-ticket-2", corrects="private-ticket")
+        with self.assertRaisesRegex(ValueError, "no recorded close"):
+            self.tool(**fix)
+        self.tool(self.tool()["confirmation"])
+        code = self.tool(**fix)["confirmation"]
+        commit = self.table.transact_write_items
+        for race in ("evidence", "valuation"):
+            items = copy.deepcopy(self.table.items)
+
+            def change(**kwargs):
+                if race == "evidence":
+                    self.table.items[("VERIFIED_CLOSE#A#test", MIDDLE)]["payload"] = "{}"
+                else:
+                    exp.put_once(self.table, "LEDGER", MIDDLE, {"date": MIDDLE})
+                return commit(**kwargs)
+
+            with self.subTest(race=race), patch.object(
+                    self.table, "transact_write_items", side_effect=change), self.assertRaises(RuntimeError):
+                self.tool(code, **fix)
+            self.assertFalse(exp.history(self.table, "VERIFIED_CLOSE_REPLACED#A"))
+            self.table.items = items

@@ -176,7 +176,42 @@ class WindowTests(unittest.TestCase):
         self.case.signal()
         run = exp.get(self.table, "RUN", exp.today())
         self.assertEqual(run["dropped_history_dates"], {day: ["B"] for day in lost})
-        self.assertEqual(run["config"]["history_sessions"], 210)
+        self.assertEqual(run["config"]["history_sessions"], 260)
+        self.assertEqual(run["config"]["min_history_sessions"], 210)
+
+    def test_position_opened_weeks_ago_is_remembered(self):
+        # A dip above the 200-day average opens the RSI-2 position. The slide
+        # then never closes above its 5-day average and soon drops below the
+        # 200-day average, so only the original entry can explain the holding.
+        bars = self.broker.bars["A"]
+        for n, bar in enumerate(bars):
+            bar["c"] = 30 + n * .03
+        peak = bars[-31]["c"]
+        for n, bar in enumerate(bars[-30:]):
+            bar["c"] = peak - .5 - .3 * n
+        with patch.object(self.broker, "latest_trade", return_value=dict(
+                p=bars[-2]["c"], t=pipeline.local("15:39").isoformat())):
+            self.case.signal()
+        weights = exp.get(self.table, "RUN", exp.today())["books"]["rsi2_lt10_r200"]["weights"]
+        self.assertGreater(weights["A"], 0)
+
+    def test_older_gaps_shorten_the_history_instead_of_blocking(self):
+        lengths = set()
+        weights = signal_handler.portfolio.weights_for
+
+        def capture(strategy, frames, **kwargs):
+            lengths.update(len(px) for px in frames.values())
+            return weights(strategy, frames, **kwargs)
+
+        with patch.object(signal_handler.portfolio, "weights_for", side_effect=capture):
+            self.case.signal()
+            self.assertEqual(lengths, {261})  # 260 completed sessions and today's print
+            lengths.clear()
+            self.table.items.clear()
+            del self.broker.bars["B"][-236:-230]
+            self.case.signal()
+        self.assertEqual(lengths, {229})
+        self.assertEqual(exp.get(self.table, "RUN", exp.today())["dropped_history_dates"], {})
 
     def test_three_scattered_gaps_and_old_omissions_do_not_block(self):
         dates = {}

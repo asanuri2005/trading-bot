@@ -23,13 +23,21 @@ A saved decision (RUN) and a published scorecard are separate events. The report
 
 Normally omit `valuation_date`. The session named by `date` must still be unvalued. The reporter can also use that close as the prior price for rescaling existing units on the next session. If a bar disappears **after** its session was valued and prevents that next valuation, add `"valuation_date": "2026-08-11"` for the immediately following closed, unvalued session. Keep `date` equal to the missing price date. This only supplies the prior basis. It cannot revise the frozen day.
 
+### Prices outside the neighbouring closes
+
+The command compares the price with the last provider close before the date and the first one after it. A price more than 10% below the lower or above the higher of the two is refused, which catches a slipped decimal point or the wrong ticker. Recheck the price first. If the move is real, add `"large_move_reason"` with a short reference to the evidence. A smaller mistake can still fall inside that range, so compare the price with `nearby_closes` in the preview every time.
+
 ## Review and record
 
 - Run `python aws/scripts/verify_close.py output/close.json` from the repository root for offline format validation. The [command](../aws/scripts/verify_close.py) requires a positive decimal string and all evidence fields. It has no order or publication step.
 - Service modes require separate authorization. Verify the region, `TABLE_NAME`, `EXPERIMENT_ID` and paper credential parameter paths. Use a maintenance identity with parameter reads, consistent table reads, reporter lease writes and conditional evidence insertion. Include `dynamodb:ConditionCheckItem` on the lease and ledger. No new scheduled-function grant is needed. Pause competing writers and wait for earlier invocations to finish.
 - Append `--check` for a read-only review of the experiment, calendar and provider history. A positive check requires a known symbol, an experiment already started, a closed session, nonempty source history and an absent exact-date bar. Privately compare the preview with the independently approved price. The confirmation digest binds the table name, configuration and complete file. Possession of the digest does not establish approval.
-- Once approved, replace `--check` with `--apply CONFIRMATION` using that digest. The command repeats validation under the reporter lease. A transaction guards the lease and the absence of the target LEDGER, then conditionally inserts the private evidence with configuration hash and timestamp. Identical retries are safe. A conflicting entry cannot overwrite the original. Stop and investigate any error or incorrect entry before replay. There is no in-place correction command.
+- Once approved, replace `--check` with `--apply CONFIRMATION` using that digest. The command repeats validation under the reporter lease. A transaction guards the lease and the absence of the target LEDGER, then conditionally inserts the private evidence with configuration hash and timestamp. Identical retries are safe. A conflicting entry cannot overwrite the original unless it follows the correction steps below. Stop and investigate any error or incorrect entry before replay.
 - Review other missing sessions and any intervening adjustment changes before replay. The reporter prefers a returned source bar and never substitutes evidence for a present invalid bar. The evidence only affects shadow valuation. It cannot change decisions, model inputs, broker holdings or orders.
+
+## Correct an entry before it is used
+
+An entry can be replaced until a ledger values that session. Prepare the corrected file with a new `reference`, add `"corrects"` naming the recorded reference, and keep the same symbol, `date` and `valuation_date`. Run `--check` and `--apply` as before. The preview shows the price it `replaces`. One transaction checks that the reviewed entry is still the stored one and that no ledger exists for the session, saves the old entry as a separate private record, and writes the correction. Once a valuation has used a price, the tool refuses to change it.
 
 ## Verify catch-up
 

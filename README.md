@@ -71,7 +71,7 @@ The seven active strategies also contribute targets to **one combined Alpaca pap
 ## Reliability and accounting
 
 - **Cash counts.** Return is total equity divided by the initial budget minus one. Inactive allocations remain cash. Sells precede buys, and simulated purchases include costs in their cash limit.
-- **Chronological snapshots.** One complete RUN and LEDGER per session. After inception, a missing decision is marked as no trade at the close, without fees. Missing closes block valuation until source repair or [audited recovery](docs/VERIFIED_CLOSE.md). Signals use 210 common completed sessions with up to five disclosed omissions.
+- **Chronological snapshots.** One complete RUN and LEDGER per session. After inception, a missing decision is marked as no trade at the close, without fees. Missing closes block valuation until source repair or [audited recovery](docs/VERIFIED_CLOSE.md). Signals use up to 260 common completed sessions, at least 210, with up to five disclosed omissions.
 - **Retries preserve decisions.** Saved plans freeze deferred symbols through the session. A global lease, scoped client IDs and cumulative fill evidence protect against duplicate submission. Uncertain submissions require reconciliation.
 - **Positions require evidence.** Every broker quantity must agree with verified fills and reviewed adjustments, including fractions. An unexplained holding pauses the account.
 - **Fills remain distinct from targets.** The reporter refreshes delayed fills. Order records use the account and experiment scope, session date and client order ID. Changing update timestamps does not create duplicate dashboard rows.

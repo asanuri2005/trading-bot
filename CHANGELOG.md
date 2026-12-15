@@ -5,8 +5,8 @@ its results are compared only against books that ran under the same rules.
 
 ## Unreleased — December 15, 2026
 
-- Use a fresh experiment for 210 aligned sessions with at most five omitted dates. Disclose affected tickers and the effect on other stocks.
-- Keep missing valuations blocked until provider recovery or an independently verified close. Add a leased review command, immutable evidence, replay checks and dashboard disclosures.
+- Use a fresh experiment for up to 260 aligned sessions, at least 210, with at most five omitted dates. Disclose affected tickers and the effect on other stocks.
+- Keep missing valuations blocked until provider recovery or an independently verified close. Add a leased review command, replay checks and dashboard disclosures. The command shows the closes either side, asks for a documented reason when a price is over 10% outside them, and can replace an entry until a valuation uses it.
 - Alert on expired and canceled reductions with unfilled shares. Clear obsolete trim alerts after verified small adjustments. Support atomic attribution corrections and separate references for related transfers and dividends.
 - Alert on rejected orders, retain blocked exits after refused sales and preserve numeric broker error codes privately. Keep skipped paper runs visible through same-session previews.
 - Add a share adjustment command with offline validation, read-only preview, lease checks, transactional audit records and compensating reversals.

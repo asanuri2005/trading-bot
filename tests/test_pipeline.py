@@ -67,11 +67,16 @@ class Table:
         if (lock.get("owner") != expected[":owner"] or lock.get("expires", 0) <= expected[":now"]
                 or self.get_item(Key=guard["ConditionCheck"]["Key"])):
             raise RuntimeError("transaction canceled")
-        keys = [(op["Put"]["Item"]["pk"], op["Put"]["Item"]["sk"]) for op in inserts]
-        if len(keys) != len(set(keys)) or any(key in self.items for key in keys):
+        puts = {(op["Put"]["Item"]["pk"], op["Put"]["Item"]["sk"]): op["Put"] for op in inserts}
+        if len(puts) != len(inserts):
             raise RuntimeError("transaction collision")
-        for insert in inserts:
-            self.put_item(**insert["Put"])
+        for key, put in puts.items():
+            # Either the key is new, or it still holds the reviewed payload.
+            expected = put.get("ExpressionAttributeValues", {}).get(":old")
+            if self.items.get(key, {}).get("payload") != expected or (expected is None and key in self.items):
+                raise RuntimeError("transaction collision")
+        for key, put in puts.items():
+            self.items[key] = copy.deepcopy(put["Item"])
 
     def get_item(self, Key, **kwargs):
         item = self.items.get((Key["pk"], Key["sk"]))
