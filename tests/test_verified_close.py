@@ -1,0 +1,211 @@
+"""Recover a missing adjusted close without guessing, rewriting or trading."""
+import copy
+import json
+import os
+import unittest
+from unittest.mock import patch
+
+import test_pipeline as fixture
+from test_replay import FIRST, MIDDLE, LAST
+from test_pipeline import exp, reporter_handler as reporter
+
+
+class VerifiedCloseTests(unittest.TestCase):
+    def setUp(self):
+        self.case = fixture.PipelineTests()
+        self.case.setUp()
+        self.addCleanup(self.case.doCleanups)
+        self.table, self.broker = self.case.table, self.case.broker
+        self.details = dict(experiment_id="test", date=MIDDLE, symbol="A", adjusted_close="25.125",
+                            adjustment="all", source="private-source", reference="private-ticket",
+                            operator="private-reviewer")
+        with patch.object(exp, "today", return_value=FIRST):
+            self.case.signal()
+            reporter.lambda_handler({}, None)
+        self.missing = self.broker.bars["A"].pop(-2)
+        self.assertEqual(self.missing["t"][:10], MIDDLE)
+        self.enterContext(patch.object(exp, "today", return_value=LAST))
+
+    def tool(self, confirmation=None, **change):
+        from aws.scripts.verify_close import verify_close
+        return verify_close(self.table, self.broker, dict(self.details, **change),
+                            apply=confirmation is not None, confirmation=confirmation)
+
+    def report(self, date=LAST):
+        reporter.lambda_handler({"as_of_date": date}, None)
+        return json.loads(self.case.objects["data.json"])
+
+    def test_verified_mark_repairs_gap_and_next_basis_without_rewriting_run(self):
+        self.case.signal()
+        runs = exp.history(self.table, "RUN")
+        first = exp.get(self.table, "LEDGER", FIRST)
+        for day in (MIDDLE, LAST):
+            with self.assertRaisesRegex(ValueError, "valuation blocked"):
+                self.report(day)
+            self.assertIsNone(exp.get(self.table, "LEDGER", day))
+        self.assertEqual(json.loads(self.case.objects["data.json"])["as_of"], FIRST)
+        before = copy.deepcopy(self.table.items)
+        preview = self.tool()
+        self.assertEqual(preview["status"], "preview")
+        self.assertEqual(self.table.items, before)
+        with patch.object(self.broker, "submit_order", side_effect=AssertionError):
+            for _ in range(2):
+                self.assertEqual(self.tool(preview["confirmation"])["status"], "recorded")
+            evidence = exp.get(self.table, "VERIFIED_CLOSE#A", MIDDLE)
+            for key, value in self.details.items():
+                self.assertEqual(evidence["evidence"][key], value)
+            self.assertTrue(evidence["recorded_at"])
+            self.assertEqual(self.report(MIDDLE)["as_of"], MIDDLE)
+            data = self.report()
+            self.assertEqual(self.report(FIRST)["as_of"], LAST)
+        self.assertEqual(data["verified_closes"], {MIDDLE: ["A"]})
+        self.assertEqual(data["missing_sessions"], [MIDDLE])
+        self.assertNotIn("private-", json.dumps(data))
+        self.assertTrue(exp.get(self.table, "PUBLISHED", LAST))
+        self.assertEqual(exp.get(self.table, "LEDGER", FIRST), first)
+        self.assertEqual([r for r in exp.history(self.table, "RUN") if r.get("run_id")], runs)
+        middle = exp.get(self.table, "LEDGER", MIDDLE)
+        self.assertTrue(middle["no_trade"])
+        previous = first["books"]["buy_and_hold"]
+        mark = middle["books"]["buy_and_hold"]
+        self.assertEqual(mark["prices"]["A"], 25.125)
+        self.assertEqual(mark["positions"], previous["positions"])
+        self.assertEqual(mark["costs"], 0)
+        self.assertAlmostEqual(mark["equity"], previous["cash"] + sum(
+            q * mark["prices"][s] for s, q in previous["positions"].items()))
+        self.assertEqual(len(data["strategies"]), 8)
+        self.assertTrue(all(len(b["series"]) == 3 for b in data["strategies"]))
+        self.assertEqual(exp.get(self.table, "LEDGER", LAST)["books"]["buy_and_hold"]["positions"],
+                         mark["positions"])
+        self.assertFalse(self.broker.orders)
+
+    def test_verified_close_consumed_on_real_decision_and_no_other_symbol(self):
+        with patch.object(exp, "today", return_value=MIDDLE):
+            self.case.signal()
+        run = exp.get(self.table, "RUN", MIDDLE)
+        self.broker.bars["B"].pop(-2)
+        self.tool(self.tool()["confirmation"])
+        with self.assertRaisesRegex(ValueError, "valuation blocked"):
+            self.report()
+        self.assertIsNone(exp.get(self.table, "LEDGER", MIDDLE))
+        self.tool(self.tool(symbol="B")["confirmation"], symbol="B")
+        self.assertEqual(self.report()["verified_closes"], {MIDDLE: ["A", "B"]})
+        self.assertEqual(exp.get(self.table, "LEDGER", MIDDLE)["run_id"], run["run_id"])
+        self.assertEqual(exp.get(self.table, "RUN", MIDDLE), run)
+
+    def test_source_restoration_wins_and_evidence_never_reaches_signal_or_overrides_bar(self):
+        self.tool(self.tool()["confirmation"])
+        self.case.signal()
+        self.assertEqual(exp.get(self.table, "RUN", LAST)["late_symbols"], ["A"])
+        self.broker.bars["A"].insert(-1, self.missing)
+        self.assertEqual(self.report()["verified_closes"], {})
+        self.assertEqual(exp.get(self.table, "LEDGER", MIDDLE)["books"]["buy_and_hold"]["prices"]["A"],
+                         self.missing["c"])
+
+    def test_no_correction_for_wrong_identity_open_session_or_existing_close(self):
+        for change in ({"date": FIRST}, {"date": "2026-08-08"}, {"date": "2026-08-12"},
+                       {"symbol": "B"}, {"symbol": "ZZZ"}, {"adjustment": "raw"},
+                       {"date": "2026-08-06"}, {"experiment_id": "other"}, {"source": " "},
+                       {"operator": ""}, {"reference": ""}, {"adjusted_close": "0"},
+                       {"adjusted_close": "-1"}, {"adjusted_close": "NaN"}, {"adjusted_close": 1}):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                self.tool(**change)
+        with patch.object(self.broker, "trading_base", "other"), self.assertRaises(ValueError):
+            self.tool()
+        with patch.dict(os.environ, EXPERIMENT_ID="elsewhere"), self.assertRaises(ValueError):
+            self.tool(experiment_id="elsewhere")
+        with patch.object(exp, "today", return_value=MIDDLE), patch.object(
+                exp, "now", return_value=fixture.local("12:00")), self.assertRaises(ValueError):
+            self.tool()
+
+    def test_stale_confirmation_conflict_and_change_during_lease(self):
+        code = self.tool()["confirmation"]
+        with self.assertRaises(ValueError):
+            self.tool(code, adjusted_close="35")
+        self.broker.bars["A"].insert(-1, self.missing)
+        with self.assertRaises(ValueError):
+            self.tool(code)
+        self.broker.bars["A"].pop(-2)
+        owner = exp.acquire_executor(self.table, key=reporter.REPORTER_KEY)
+        with self.assertRaises(RuntimeError):
+            self.tool(code)
+        exp.release_executor(self.table, owner, key=reporter.REPORTER_KEY)
+        commit = self.table.transact_write_items
+
+        def lose(**kwargs):
+            self.table.items[("LOCK#paper-reporter", "latest")]["owner"] = "other"
+            return commit(**kwargs)
+
+        with patch.object(self.table, "transact_write_items", side_effect=lose), self.assertRaises(RuntimeError):
+            self.tool(code)
+        self.assertIsNone(exp.get(self.table, "VERIFIED_CLOSE#A", MIDDLE))
+        exp.release_executor(self.table, "other", key=reporter.REPORTER_KEY)
+        self.tool(code)
+        with self.assertRaises(ValueError):
+            self.tool(adjusted_close="35")
+
+    def test_recovery_of_missing_prior_basis_never_edits_valued_day(self):
+        self.broker.bars["A"].insert(-1, self.missing)
+        self.report(MIDDLE)
+        frozen = exp.get(self.table, "LEDGER", MIDDLE)
+        self.broker.bars["A"].pop(-2)
+        with self.assertRaisesRegex(ValueError, "prior adjusted close"):
+            self.report()
+        with self.assertRaises(ValueError):
+            self.tool()
+        evidence = dict(valuation_date=LAST, adjusted_close=str(self.missing["c"]))
+        self.tool(self.tool(**evidence)["confirmation"], **evidence)
+        self.assertEqual(self.report()["as_of"], LAST)
+        self.assertEqual(exp.get(self.table, "LEDGER", MIDDLE), frozen)
+
+    def test_competing_ledger_wins_before_verified_close_commit(self):
+        code = self.tool()["confirmation"]
+        commit = self.table.transact_write_items
+
+        def race(**kwargs):
+            exp.put_once(self.table, "LEDGER", MIDDLE, {"date": MIDDLE})
+            return commit(**kwargs)
+
+        with patch.object(self.table, "transact_write_items", side_effect=race):
+            with self.assertRaisesRegex(RuntimeError, "transaction canceled"):
+                self.tool(code)
+        self.assertIsNone(exp.get(self.table, "VERIFIED_CLOSE#A", MIDDLE))
+        self.assertEqual(exp.get(self.table, "LEDGER", MIDDLE), {"date": MIDDLE})
+
+    def test_different_config_or_nonpositive_provider_close_still_blocks(self):
+        self.tool(self.tool()["confirmation"])
+        self.broker.bars["A"].insert(-1, dict(self.missing, c=0))
+        with self.assertRaisesRegex(ValueError, "valuation blocked"):
+            self.report()
+        self.broker.bars["A"].pop(-2)
+        item = self.table.items[("VERIFIED_CLOSE#A#test", MIDDLE)]
+        item["payload"] = json.dumps(dict(json.loads(item["payload"]), config_hash="wrong"))
+        with self.assertRaisesRegex(ValueError, "mismatched"):
+            self.report()
+        self.assertIsNone(exp.get(self.table, "LEDGER", MIDDLE))
+
+    def test_thirty_blocked_reports_catch_up_all_books_in_one_publication(self):
+        dates = [row["date"] for row in self.broker.calendar(MIDDLE, "2026-10-01")][:30]
+        for day in dates:
+            if day > LAST:
+                for bars in self.broker.bars.values():
+                    bars.append(dict(t=day + "T04:00:00Z", c=bars[-1]["c"] + .03))
+            with patch.object(exp, "today", return_value=day):
+                self.case.signal()
+                with self.assertRaisesRegex(ValueError, "valuation blocked"):
+                    self.report(day)
+                self.assertEqual(json.loads(self.case.objects["data.json"])["as_of"], FIRST)
+        runs = exp.history(self.table, "RUN")
+        self.assertEqual([r["date"] for r in runs], [FIRST] + dates)
+        self.assertEqual(len(exp.history(self.table, "LEDGER")), 1)
+        with patch.object(exp, "today", return_value=dates[-1]):
+            self.tool(self.tool()["confirmation"])
+            latest = self.report(dates[-1])
+        self.assertEqual(latest["as_of"], dates[-1])
+        self.assertEqual(latest["verified_closes"], {MIDDLE: ["A"]})
+        self.assertEqual(len(latest["strategies"]), 8)
+        for book in latest["strategies"]:
+            self.assertEqual([point["date"] for point in book["series"]], [FIRST] + dates)
+        self.assertEqual(exp.history(self.table, "RUN"), runs)
+        self.assertEqual([p["date"] for p in exp.history(self.table, "PUBLISHED")], [FIRST, dates[-1]])
+        self.assertFalse(self.broker.orders)

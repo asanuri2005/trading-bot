@@ -1,54 +1,48 @@
-"""Publish one complete daily signal batch, decided near the close.
+"""Immutable signal batch at the calendar close minus twenty minutes.
 
-Runs at 15:40 New York time on trading days. Each ticker's frame is its
-completed daily bars through the previous session plus one more row: its
-latest trade today, standing in for today's close 20 minutes early. The
-executor then trades at 15:45 and the shadow books rebalance at the close,
-so a signal acts on the same session's prices instead of a day later.
-Nothing after 15:40 can reach a signal, so there is no lookahead.
-
-Until November 23, 2026 the batch used only completed sessions. A 2010-2026
-backtest on the watchlist found deciding near the close improved every
-strategy tested, most of all the short-horizon RSI-2 (Sharpe 0.17 -> 0.26).
-
-A ticker with no trade yet today (halted, or a data gap) falls back to its
-completed bars and is listed under `prior_close_symbols`. The batch is
-written once (RUN#<experiment>/<date>); a rerun returns it unchanged.
+Use one aligned universe. When even a single print is missing after a
+bounded lookup, all strategies fall back to the last common completed bar.
 """
 import datetime as dt
 import json
-from zoneinfo import ZoneInfo
 
 import pandas as pd
 
 from shared import experiment as exp, portfolio, runtime
 
 MIN_BARS = 210  # the 200-day trend filters, plus a buffer
-NEW_YORK = ZoneInfo("America/New_York")
+MAX_DROPPED_DATES = 5  # at most one trading week across the common signal history
+HISTORY_DAYS = 640  # covers the 320-bar daily request, including exchange holidays
+PRINT_AGE = dt.timedelta(minutes=15)
 
 
 def lambda_handler(event, context):
     date = exp.today()
     alpaca, table = runtime.get_alpaca(), runtime.get_table()
-    window_start = (dt.date.fromisoformat(date) - dt.timedelta(days=15)).isoformat()
-    sessions = sorted(s["date"] for s in alpaca.calendar(window_start, date))
-    if date not in sessions:
+    window_start = (dt.date.fromisoformat(date) - dt.timedelta(days=HISTORY_DAYS)).isoformat()
+    calendar = {s["date"]: exp.session(s) for s in alpaca.calendar(window_start, date)}
+    if date not in calendar:
         return {"skipped": "not a trading session"}
+    session = calendar[date]
+    if not session.deciding(exp.now()):
+        return {"skipped": "outside decision window"}
     existing = exp.get(table, "RUN", date)
     if existing:
+        if existing.get("no_trade"):
+            return {"skipped": "no-trade session already recorded"}
         return {"run_id": existing["run_id"], "reused": True, "targets": existing["targets"]}
 
-    earlier = [s for s in sessions if s < date]
-    previous_date = earlier[-1]
-    # A symbol whose bar for previous_date has not arrived may use the session
-    # before it rather than cancel the whole day; anything older still fails.
-    fallback_date = earlier[-2] if len(earlier) > 1 else None
+    earlier = sorted(s for s in calendar if s < date)
+    if len(earlier) < MIN_BARS:
+        raise ValueError("incomplete session calendar")
+    previous_date, fallback_date = earlier[-1], earlier[-2]
 
     symbols = sorted(set(runtime.get_watchlist()))
     if not symbols:
         raise ValueError("empty watchlist")
-    todays = _prices_today(alpaca, symbols, date)
-    frames, late, prior_close = {}, [], []
+    todays, input_at = _prices_today(alpaca, symbols, session)
+    missing = sorted(set(symbols) - todays.keys())
+    frames, late = {}, []
     for symbol in symbols:
         frame, through = _frame(alpaca.daily_bars(symbol), symbol, previous_date)
         if through != previous_date:
@@ -56,13 +50,17 @@ def lambda_handler(event, context):
                 raise ValueError(f"{symbol}: incomplete history for {previous_date}; "
                                  "no batch published")
             late.append(symbol)
-        price = todays.get(symbol)
-        if price is None:
-            prior_close.append(symbol)
-        else:
-            today = pd.DataFrame({"close": [price]}, index=pd.to_datetime([date]))
-            frame = pd.concat([frame, today])
         frames[symbol] = frame
+
+    fallback = bool(missing or late)
+    through = fallback_date if late else previous_date
+    frames, dropped = _align_history(frames, earlier, through)
+    if fallback:
+        input_at = {symbol: calendar[through].close.isoformat() for symbol in symbols}
+    else:
+        for symbol, frame in frames.items():
+            today = pd.DataFrame({"close": [todays[symbol]]}, index=pd.to_datetime([date]))
+            frames[symbol] = pd.concat([frame, today])
 
     lineup = runtime.get_lineup()
     budget = float(runtime.env("BOOK_BUDGET_USD", "12000"))
@@ -77,14 +75,16 @@ def lambda_handler(event, context):
     models = {s.name: s.meta for s in lineup if hasattr(s, "meta")}
     config = dict(universe=symbols, budget=budget, cost_bps=cost_bps,
                   strategies=[s.name for s in lineup],
-                  model_hash=exp.digest(models), accounting_version=3)
+                  model_hash=exp.digest(models), accounting_version=4,
+                  timing="calendar_close_minus_20_aligned_v4", history_sessions=MIN_BARS,
+                  max_dropped_history_dates=MAX_DROPPED_DATES)
     if exp.put_once(table, "CONFIG", "settings", config) != config:
         raise ValueError("Experiment settings changed. Use a new EXPERIMENT_ID.")
 
     targets, books = [], {}
     # Stateful books (the buffered rotation) continue from what they held in
-    # the previous session's batch; without one they start fresh.
-    prior = exp.get(table, "RUN", previous_date)
+    # the last valid batch, even across missed sessions.
+    prior = exp.previous(table, "RUN", date, required="books")
     for strategy in lineup:
         held = None
         if prior and getattr(strategy, "stateful", False):
@@ -97,46 +97,83 @@ def lambda_handler(event, context):
             targets.append(dict(strategy=strategy.name, symbol=symbol, signal=int(weight > 0),
                                 weight=weight, price=float(frames[symbol]["close"].iloc[-1])))
 
-    # signal_date stays the last completed session; signal_timing says whether
-    # today's prices were also used, so every batch states what it was built on.
-    payload = dict(date=date, signal_date=previous_date, signal_timing="near_close",
-                   config=config, books=books, targets=targets,
-                   ts=dt.datetime.now(dt.timezone.utc).isoformat())
+    decided = exp.now()
+    if not session.deciding(decided):
+        return {"skipped": "decision completed too late"}
+    payload = dict(date=date, signal_date=through, dropped_history_dates=dropped,
+                   signal_timing="prior_close" if fallback else "near_close",
+                   config=config, books=books, targets=targets, ts=decided.isoformat(),
+                   cutoff=session.cutoff.isoformat(), earliest_fill=session.execution.isoformat(),
+                   latest_input_at=max(input_at.values()), input_at=input_at,
+                   missing_inputs=missing)
     if late:
         payload["late_symbols"] = late
-    if prior_close:
-        payload["prior_close_symbols"] = prior_close
+    if fallback:
+        payload["prior_close_symbols"] = symbols
     payload["run_id"] = exp.digest({k: v for k, v in payload.items() if k != "ts"})[:24]
     saved = exp.put_once(table, "RUN", date, payload)
+    if saved.get("no_trade"):
+        return {"skipped": "no-trade session already recorded"}
     print(json.dumps({"date": date, "run_id": saved["run_id"], "targets": len(saved["targets"]),
+                      "dropped_history_dates": saved.get("dropped_history_dates", {}),
                       "late_symbols": saved.get("late_symbols", []),
                       "prior_close_symbols": saved.get("prior_close_symbols", [])}))
     return {"run_id": saved["run_id"], "targets": saved["targets"]}
 
 
-def _prices_today(alpaca, symbols, date):
-    """{symbol: latest trade price} for symbols that have traded today in New York.
+def _align_history(frames, sessions, through):
+    """Omit isolated interior gaps uniformly, never a required endpoint or mark."""
+    first = max(frame.index[0] for frame in frames.values())
+    end = pd.Timestamp(through)
+    dates = pd.DatetimeIndex(sessions)
+    # Stop at the most recent common warm-up. Gaps outside the feature
+    # window must not consume the omission budget or change the signals.
+    dates = dates[(dates >= first) & (dates <= end)][-(MIN_BARS + MAX_DROPPED_DATES):]
+    missing = {}
+    for symbol, frame in frames.items():
+        if end not in frame.index:
+            raise ValueError("no common fallback session")
+        for day in dates.difference(frame.index):
+            missing.setdefault(day, []).append(symbol)
+    if len(missing) > MAX_DROPPED_DATES:
+        raise ValueError(f"too many missing daily sessions ({len(missing)}), no batch published")
+    common = dates.drop(list(missing))[-MIN_BARS:]
+    if len(common) < MIN_BARS:
+        raise ValueError("insufficient common history, no batch published")
+    dropped = {str(day.date()): sorted(missing[day]) for day in sorted(missing)
+               if day >= common[0]}
+    return {s: frame.loc[common] for s, frame in frames.items()}, dropped
 
-    One request for the whole watchlist. A trade from an earlier day is not
-    today's price, so it is left out; on an early-close day the last trade is
-    that session's close, which is correct. If the request fails, every
-    ticker decides on its prior close and is listed in the batch, rather than
-    the whole batch failing.
-    """
+
+def print_window(session):
+    return max(session.opening, session.cutoff - PRINT_AGE), session.cutoff
+
+
+def _prices_today(alpaca, symbols, session):
+    """Only prints in [cutoff - 15 minutes, cutoff] are eligible."""
+    start, cutoff = print_window(session)
     try:
         trades = alpaca.latest_trades(symbols)
     except Exception as exc:
         print(json.dumps({"event": "no_prices_today", "error_type": type(exc).__name__}))
-        return {}
-    prices = {}
-    for symbol, trade in trades.items():
-        try:
-            traded_at = dt.datetime.fromisoformat(str(trade["t"]).replace("Z", "+00:00"))
-        except (KeyError, ValueError):
+        return {}, {}
+    prices, timestamps = {}, {}
+    for symbol in symbols:
+        trade = trades.get(symbol)
+        if not trade:
             continue
-        if traded_at.astimezone(NEW_YORK).date().isoformat() == date and portfolio.positive(trade["p"]):
-            prices[symbol] = float(trade["p"])
-    return prices
+        try:
+            stamp = exp.print_time(trade)
+            if stamp > cutoff:
+                # The latest print may have changed while the scheduler started.
+                trade = alpaca.trade_at(symbol, start.isoformat(), cutoff.isoformat())
+                stamp = exp.print_time(trade)
+            if start <= stamp <= cutoff and portfolio.positive(trade["p"]):
+                prices[symbol] = float(trade["p"])
+                timestamps[symbol] = stamp.isoformat()
+        except (ValueError, TypeError, KeyError, OSError, RuntimeError):
+            continue
+    return prices, timestamps
 
 
 def _frame(bars, symbol, through):

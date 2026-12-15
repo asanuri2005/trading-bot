@@ -2,13 +2,13 @@
 PYTHON ?= python
 
 sync:
+	cmp models/ml_logreg_v2.json aws/src/models/ml_logreg_v2.json
+	cmp models/ml_gbt.json aws/src/models/ml_gbt.json
 	cp strategies.py aws/src/strategies.py
-	mkdir -p aws/src/models
-	cp models/ml_logreg_v2.json models/ml_gbt.json aws/src/models/
 
 test: sync
 	$(PYTHON) -m unittest discover -s tests -v
-	node --test dashboard/src/metrics.test.js
+	npm test --prefix dashboard
 
 build: test
 	cd aws && sam build

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Publish watchlist.txt to the live SSM parameter — the halal universe gate.
+# Publish the owner-reviewed watchlist.txt to the live SSM parameter.
 #
 # The bot may only ever signal or trade tickers in this list, so this script
 # refuses to publish an empty one and prints the resulting value before
@@ -13,19 +13,12 @@ set -euo pipefail
 export MSYS_NO_PATHCONV=1   # Git Bash rewrites /trading-bot/... into a Windows path
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
-FILE="$ROOT/watchlist.txt"
 CONFIG="$ROOT/aws/samconfig.toml"
 PARAM="${WATCHLIST_PARAM:-/trading-bot/watchlist}"
 
-# Strip comments, remove whitespace within each line, keep line boundaries so
-# tickers stay separate, uppercase, then join with commas.
-TICKERS=$(awk '{ sub(/#.*/, ""); gsub(/[[:space:]]/, ""); if ($0 != "") print toupper($0) }' \
-          "$FILE" | paste -sd, -)
-
-if [ -z "$TICKERS" ]; then
-  echo "ERROR: no tickers parsed from $FILE — refusing to publish an empty gate." >&2
-  exit 1
-fi
+# Same exact digest and provenance check used by both Lambda readers.
+TICKERS=$("${PYTHON:-python}" "$ROOT/aws/src/shared/watchlist.py")
+TICKERS=${TICKERS%$'\r'}  # Windows Python under Git Bash
 
 echo "watchlist.txt  ->  $TICKERS"
 if [ -n "${DRY_RUN:-}" ]; then

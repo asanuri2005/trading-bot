@@ -36,7 +36,8 @@ import pandas as pd
 
 from backtest import run_backtest, summarize
 from data_loader import load_prices
-from strategies import FEATURES, TimeSeriesMomentum, compute_features
+from strategies import FEATURES, FEATURE_VERSION, TimeSeriesMomentum, compute_features
+from research_manifest import write_manifest
 
 
 # ------------------------------------------------------------- plumbing
@@ -70,6 +71,8 @@ def fit_logreg(X: np.ndarray, y: np.ndarray, l2: float = 1.0,
 
 def build_rows(prices: pd.DataFrame, symbol: str, horizon: int) -> pd.DataFrame:
     """Feature rows with labels; keeps only rows whose label has resolved."""
+    if horizon < 1:
+        raise ValueError("horizon must be positive")
     feats = compute_features(prices)
     close = prices["close"]
     fwd = close.shift(-horizon) / close - 1
@@ -138,6 +141,10 @@ def main() -> None:
     ap.add_argument("--out", default="models/candidates/logreg.json")
     ap.add_argument("--outdir", default="output")
     args = ap.parse_args()
+    if args.horizon < 1:
+        ap.error("horizon must be positive")
+    if Path(args.out).exists():
+        ap.error("Model already exists. Choose a new candidate path with --out.")
     Path(args.outdir).mkdir(parents=True, exist_ok=True)
 
     assets: dict[str, pd.DataFrame] = {}
@@ -147,11 +154,16 @@ def main() -> None:
         assets[sym.upper()] = load_prices(sym, args.start)
     if not assets:
         ap.error("provide --csv files and/or --symbols")
+    write_manifest(Path(args.outdir), assets, args.cost_bps, vars(args),
+                   calendar_policy="per-symbol observed sessions", filename="ml_train_manifest.json")
 
     pooled = pd.concat(
         [build_rows(px, tag, args.horizon) for tag, px in assets.items()],
         ignore_index=True,
     ).sort_values("date")
+    missing = set(assets) - set(pooled["symbol"])
+    if missing:
+        raise ValueError(f"No eligible training rows for {sorted(missing)}")
     base_rate = pooled["y"].mean()
     print(f"pooled samples: {len(pooled)} across {len(assets)} assets | "
           f"base rate P(up over {args.horizon}d) = {base_rate:.3f}")
@@ -212,6 +224,7 @@ def main() -> None:
     model = {
         "type": "logistic_regression",
         "features": FEATURES,
+        "feature_version": FEATURE_VERSION,
         "mu": [round(float(v), 8) for v in mu],
         "sigma": [round(float(v), 8) for v in sd],
         "coef": [round(float(v), 8) for v in w],
@@ -226,7 +239,7 @@ def main() -> None:
         "feature_code_sha256": hashlib.sha256(Path(__file__).with_name("strategies.py").read_bytes()).hexdigest(),
         "exported_at": dt.datetime.now(dt.timezone.utc).isoformat(),
     }
-    with open(args.out, "w") as fh:
+    with open(args.out, "x") as fh:
         json.dump(model, fh, indent=1)
     oos.to_csv(Path(args.outdir) / "ml_oos_predictions.csv", index=False)
     S.to_csv(Path(args.outdir) / "ml_oos_sharpe.csv")

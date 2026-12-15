@@ -61,13 +61,15 @@ def advance(previous, prices, weights, budget=12000, cost_bps=5,
     cash = float(previous["cash"]) if previous else float(budget)
     start_equity = float(previous["equity"]) if previous else float(budget)
     equity = cash + sum(q * prices[s] for s, q in positions.items())
-    cost, rate = 0.0, cost_bps / 10000
+    pretrade = equity
+    traded, cost, rate = 0.0, 0.0, cost_bps / 10000
     if not (hold and previous):
         desired = {s: equity * w / prices[s] for s, w in weights.items() if w > 0}
         for s, qty in list(positions.items()):
             sold = max(0, qty - desired.get(s, 0))
             value = sold * prices[s]
             cash += value * (1 - rate)
+            traded += value
             cost += value * rate
             positions[s] -= sold
         purchases = {s: max(0, qty - positions.get(s, 0)) for s, qty in desired.items()}
@@ -77,6 +79,7 @@ def advance(previous, prices, weights, budget=12000, cost_bps=5,
             bought = qty * scale
             value = bought * prices[s]
             cash -= value * (1 + rate)
+            traded += value
             cost += value * rate
             positions[s] = positions.get(s, 0) + bought
     if cash < -1e-6:
@@ -88,4 +91,5 @@ def advance(previous, prices, weights, budget=12000, cost_bps=5,
     return dict(positions=positions, prices={s: prices[s] for s in positions},
                 cash=cash, capital=capital, equity=equity, initial_budget=budget,
                 day_pnl=equity-start_equity, cum_pnl=equity-budget,
-                day_ret=equity/start_equity-1, cum_ret=equity/budget-1, costs=cost)
+                day_ret=equity/start_equity-1, cum_ret=equity/budget-1, costs=cost,
+                turnover=traded / pretrade)

@@ -19,16 +19,13 @@ def env(name: str, default: str | None = None) -> str | None:
 
 
 def get_watchlist() -> list[str]:
-    """Read the user's ticker universe from SSM.
-
-    An experiment freezes its universe. A changed watchlist requires a new
-    ExperimentId and deployment before the signal batch can be published.
-    """
+    """Both signal and executor require SSM to match the packaged review."""
     import boto3
+    from shared.watchlist import validate
 
     name = env("WATCHLIST_PARAM", "/trading-bot/watchlist")
     value = boto3.client("ssm").get_parameter(Name=name)["Parameter"]["Value"]
-    return [t.strip().upper() for t in value.split(",") if t.strip()]
+    return validate(value)
 
 
 def get_lineup():
@@ -36,8 +33,8 @@ def get_lineup():
 
     Seven active strategies run beside an explicit buy-and-hold reference.
     Every strategy, including ML, is required: a failed model load prevents
-    the complete daily batch from being published. `make sync` copies the
-    frozen model files into the Lambda bundle; ml_rank.py --export makes them.
+    the complete daily batch from being published. `make sync` checks the
+    frozen model copies in the Lambda bundle without replacing them.
     """
     from strategies import (BreadthFilter, BufferedRotation, BuyAndHold, Ensemble,
                             MLRanker, RSIMeanReversion, TimeSeriesMomentum)

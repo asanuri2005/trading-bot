@@ -3,6 +3,27 @@
 Notable changes to the trading bot. Each release starts a new experiment, so
 its results are compared only against books that ran under the same rules.
 
+## Unreleased — December 15, 2026
+
+- Use a fresh experiment for 210 aligned sessions with at most five omitted dates. Disclose affected tickers and the effect on other stocks.
+- Keep missing valuations blocked until provider recovery or an independently verified close. Add a leased review command, immutable evidence, replay checks and dashboard disclosures.
+- Alert on expired and canceled reductions with unfilled shares. Clear obsolete trim alerts after verified small adjustments. Support atomic attribution corrections and separate references for related transfers and dividends.
+- Alert on rejected orders, retain blocked exits after refused sales and preserve numeric broker error codes privately. Keep skipped paper runs visible through same-session previews.
+- Add a share adjustment command with offline validation, read-only preview, lease checks, transactional audit records and compensating reversals.
+
+## December 14, 2026 local review
+
+- Record definitive submission refusals without blocking other symbols. Add leased operator recovery for independently verified nonacceptance.
+- Keep effective paper attempts visible across retries, distinguish unavailable broker data, and let reporter lease contention trigger retry.
+- Align late daily bars, wait briefly for clock skew, and add an offline quote coverage check. Restore daily eligibility for rotation and save diagnostic predictions on failed valuations.
+
+- Require a fresh experiment and reviewed universe. Quarantine unexplained balances, including fractions. Record transfers and corporate adjustments explicitly. Keep deferred targets frozen and use cumulative fill evidence for retries.
+- Add calendar-gated half-days, timestamped inputs, aligned quote fallback and chronological no-trade marks. Missing valuation prices still block replay.
+- Resolve rank labels on common dates, version RSI, preserve legacy prediction semantics, use lagged cash accounting and save evaluation manifests. Historical performance and significance figures below predate these checks.
+- Record each execution attempt and publish schema v3 with signed differences, fill status, stale data and prior weights. Keep the order cap unchanged and flag oversized exits.
+- Put comparisons first, add book drill-down, combined exposure and searchable targets. Refresh the explicit synthetic sample and frontend test discovery.
+- Bound active reads, restrict service permissions, retain the state table with point-in-time recovery and add session monitoring. Review the [rollout and rollback procedure](GUIDE.md) before applying any changes.
+
 ## v2.0.0 — 2026-11-23
 
 Experiment `v2-20261123`, in a new Alpaca paper account starting at $100,000.

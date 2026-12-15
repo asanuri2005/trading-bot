@@ -52,5 +52,5 @@ jobs:
           cache: npm
           cache-dependency-path: dashboard/package-lock.json
       - run: npm ci --prefix dashboard
-      - run: node --test dashboard/src/metrics.test.js
+      - run: npm test --prefix dashboard
       - run: npm run build --prefix dashboard

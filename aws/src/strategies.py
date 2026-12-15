@@ -20,12 +20,21 @@ def _sma(s: pd.Series, n: int) -> pd.Series:
     return s.rolling(n).mean()
 
 
-def _rsi(close: pd.Series, period: int) -> pd.Series:
-    """Wilder-smoothed RSI."""
+FEATURE_VERSION = "rsi-v2"
+LEGACY_FEATURE_VERSION = "rsi-v1"  # unversioned frozen models
+
+
+def _rsi(close: pd.Series, period: int, version: str = FEATURE_VERSION) -> pd.Series:
+    """Wilder-smoothed RSI. Keep the original zero-loss convention for old models."""
     delta = close.diff()
     gain = delta.clip(lower=0).ewm(alpha=1 / period, adjust=False).mean()
     loss = (-delta.clip(upper=0)).ewm(alpha=1 / period, adjust=False).mean()
-    return (100 - 100 / (1 + gain / loss.replace(0, np.nan))).fillna(50)
+    rsi = (100 - 100 / (1 + gain / loss.replace(0, np.nan))).fillna(50)
+    if version == LEGACY_FEATURE_VERSION:
+        return rsi
+    if version != FEATURE_VERSION:
+        raise ValueError(f"unknown feature version {version!r}")
+    return rsi.mask((gain > 0) & (loss == 0), 100)
 
 
 # --------------------------------------------------------------- features
@@ -36,7 +45,7 @@ FEATURES = ["r1", "r5", "r21", "r63", "r126",
             "vol_ratio", "mom_tstat", "rsi2_x_trend"]
 
 
-def compute_features(prices: pd.DataFrame) -> pd.DataFrame:
+def compute_features(prices: pd.DataFrame, version: str = FEATURE_VERSION) -> pd.DataFrame:
     """Close-only technical features. Strictly backward-looking."""
     c = prices["close"]
     f = pd.DataFrame(index=c.index)
@@ -46,8 +55,8 @@ def compute_features(prices: pd.DataFrame) -> pd.DataFrame:
     f["r63"] = c.pct_change(63)
     f["r126"] = c.pct_change(126)
     f["vol21"] = c.pct_change().rolling(21).std()
-    f["rsi2"] = _rsi(c, 2)
-    f["rsi14"] = _rsi(c, 14)
+    f["rsi2"] = _rsi(c, 2, version)
+    f["rsi14"] = _rsi(c, 14, version)
     f["dist_sma50"] = c / _sma(c, 50) - 1
     f["dist_sma200"] = c / _sma(c, 200) - 1
     # v2 additions: vol regime shift, risk-adjusted momentum, and the
@@ -224,7 +233,8 @@ class MLStrategy:
         self.name = "ml_logreg"
 
     def probabilities(self, prices: pd.DataFrame) -> pd.Series:
-        X = (compute_features(prices).to_numpy(dtype=float) - self.mu) / self.sigma
+        version = self.meta.get("feature_version", LEGACY_FEATURE_VERSION)
+        X = (compute_features(prices, version).to_numpy(dtype=float) - self.mu) / self.sigma
         z = X @ self.coef + self.intercept
         valid = ~np.isnan(z)
         p = 1.0 / (1.0 + np.exp(-np.clip(np.where(valid, z, 0.0), -30, 30)))
@@ -411,7 +421,8 @@ PANEL_FEATURES = FEATURES + [
 ]
 
 
-def compute_panel_features(prices_by_symbol: dict[str, pd.DataFrame]) -> pd.DataFrame:
+def compute_panel_features(prices_by_symbol: dict[str, pd.DataFrame],
+                           version: str = FEATURE_VERSION) -> pd.DataFrame:
     """PANEL_FEATURES for every (date, symbol) with a complete feature row.
 
     Strictly backward-looking: each row uses closes up to its own date only.
@@ -420,7 +431,7 @@ def compute_panel_features(prices_by_symbol: dict[str, pd.DataFrame]) -> pd.Data
     """
     parts = []
     for symbol, prices in prices_by_symbol.items():
-        own = compute_features(prices)
+        own = compute_features(prices, version)
         own["symbol"] = symbol
         parts.append(own)
     panel = pd.concat(parts)
@@ -496,7 +507,7 @@ class MLRanker:
     Ranking uses each stock's average predicted probability over the last
     `smooth` sessions, which keeps one noisy day from replacing a holding.
     Only stocks with a prediction on the latest session are eligible. Always
-    fully invested in its picks: it tests stock selection, not market timing.
+    allocates one slot per pick. Empty slots remain cash.
     """
 
     cross_sectional = True
@@ -515,7 +526,8 @@ class MLRanker:
         self.top_n, self.smooth = top_n, smooth
 
     def probabilities(self, prices_by_symbol: dict[str, pd.DataFrame]) -> pd.Series:
-        panel = compute_panel_features(prices_by_symbol)
+        version = self.meta.get("feature_version", LEGACY_FEATURE_VERSION)
+        panel = compute_panel_features(prices_by_symbol, version)
         return pd.Series(self.model.predict(panel.to_numpy(dtype=float)), index=panel.index)
 
     def scores(self, prices_by_symbol: dict[str, pd.DataFrame]) -> pd.Series:
@@ -537,12 +549,6 @@ class MLRanker:
 class BufferedRotation:
     """Rotation with a buffer: buy into the top `top_n` by trailing return,
     and keep a holding until it falls below rank `keep_until`.
-
-    Plain top-3 rotation swapped names whenever 3rd and 4th place traded
-    spots, which in the 2012-2026 backtest on the 50-stock list meant 48x
-    annual turnover. Entering at 5 but exiting only below 10 cut that to 9x
-    with about the same return, a smaller worst drawdown (-36% vs -46%) and
-    a positive worst year (+1% vs -18%).
 
     Unlike every other strategy here this one depends on what it held
     yesterday, so it is `stateful`: callers pass the previous session's
@@ -575,11 +581,7 @@ class BreadthFilter:
     """Hold every stock equally while more than `threshold` of them trade
     above their `window`-day average; otherwise hold cash.
 
-    The only book that times the whole market instead of picking stocks.
-    In the 2012-2026 backtest it had the best risk-adjusted return of the
-    books tested (Sharpe 1.22) and halved holding everything's worst
-    drawdown (-18% vs -36%). Its weakness is whipsaw: a signal flipping
-    near the threshold can sell low and buy back higher (worst year -16%).
+    The signal applies to the entire universe.
     """
 
     cross_sectional = True

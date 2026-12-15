@@ -23,7 +23,9 @@ def _normalize(df: pd.DataFrame) -> pd.DataFrame:
         df["close"] = df["adj_close"]
     keep = [c for c in ("open", "high", "low", "close", "volume") if c in df.columns]
     df = df[keep].apply(pd.to_numeric, errors="coerce")
-    df = df.dropna(subset=["close"]).sort_index()
+    if not df["close"].between(0, float("inf"), inclusive="neither").all():
+        raise ValueError("missing or invalid close in price history")
+    df = df.sort_index()
     df.index = pd.to_datetime(df.index)
     df.index.name = "date"
     return df

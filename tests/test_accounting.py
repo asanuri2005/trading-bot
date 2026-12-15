@@ -7,6 +7,19 @@ from shared.portfolio import advance
 
 
 class AccountingTests(unittest.TestCase):
+    def test_turnover_uses_drifted_weights_and_includes_opening_cost(self):
+        prices = {"A": 10, "B": 10}
+        equal = {"A": .5, "B": .5}
+        opening = advance(None, prices, equal, 1000, 5)
+        self.assertAlmostEqual(opening["turnover"], 1 / 1.0005)
+        self.assertAlmostEqual(opening["costs"], 1000 * .0005 / 1.0005)
+        repeat = advance(opening, prices, equal, 1000, 5)
+        self.assertAlmostEqual(repeat["turnover"], 0)
+        self.assertAlmostEqual(repeat["costs"], 0)
+        drift = advance(opening, {"A": 20, "B": 10}, equal, 1000, 0)
+        self.assertAlmostEqual(drift["turnover"], 1 / 3)
+        self.assertAlmostEqual(drift["positions"]["A"] * 20 / drift["equity"], .5)
+
     def test_cash_counts_in_return_and_ranking(self):
         small = advance(None, {"A": 20}, {"A": .2}, 10000, 0)
         small = advance(small, {"A": 21}, {}, 10000, 0, hold=True)

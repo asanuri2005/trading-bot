@@ -15,17 +15,22 @@ Parameters:
       https://aws-sdk-pandas.readthedocs.io/en/stable/layers.html
   Watchlist:
     Type: String
-    Default: MU
+    AllowedValues:
+      - 'TSM,ARM,MPWR,WDC,TEL,LITE,TEAM,TYL,GIB,NVO,SNY,COR,EW,IDXX,BIIB,DXCM,WST,LH,UNP,CSX,ITW,CMI,GWW,FAST,WCN,URI,TRI,ODFL,LIN,BHP,SCCO,NEM,AEM,SHW,NUE,COP,EOG,CNQ,PSX,SLB,SU,ORLY,ROST,RACE,WSM,TSCO,COKE,ELF,TWLO,MSCI'
     Description: >
-      User-selected ticker universe, stored in SSM at /trading-bot/watchlist.
-      Changing the universe requires a new ExperimentId and deployment.
+      Supply the exact CSV printed by python aws/src/shared/watchlist.py.
+      Review changes with the packaged digest and a new ExperimentId.
+  AlertTopicArn:
+    Type: String
+    Default: ''
+    AllowedPattern: '^$|^arn:[a-z0-9-]+:sns:[a-z0-9-]+:[0-9]{12}:[a-zA-Z0-9_-]+$'
+    Description: Optional existing same-region SNS topic accepting CloudWatch alarm actions.
   BookBudgetUsd:
     Type: String
     Default: '12000'
     Description: Equal initial shadow book budget, including cash.
   ExperimentId:
     Type: String
-    Default: cash-v2-20260911
     AllowedPattern: '[A-Za-z0-9_-]+'
     Description: New ID starts a fresh comparison while retaining past records.
   CostBps:
@@ -50,6 +55,9 @@ Parameters:
     Type: String
     Default: cron(45 15 ? * MON-FRI *)
 
+Conditions:
+  HasAlertTopic: !Not [!Equals [!Ref AlertTopicArn, '']]
+
 Globals:
   Function:
     Runtime: python3.12
@@ -70,8 +78,12 @@ Globals:
 Resources:
   StateTable:
     Type: AWS::DynamoDB::Table
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
     Properties:
       BillingMode: PAY_PER_REQUEST
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
       AttributeDefinitions:
         - AttributeName: pk
           AttributeType: S
@@ -89,7 +101,7 @@ Resources:
       Name: /trading-bot/watchlist
       Type: String
       Value: !Ref Watchlist
-      Description: Tickers the bot may trade. The halal universe gate.
+      Description: Owner-selected ticker universe validated against the packaged review.
 
   SignalFunction:
     Type: AWS::Serverless::Function
@@ -101,17 +113,30 @@ Resources:
         Variables:
           BOOK_BUDGET_USD: !Ref BookBudgetUsd
       Policies:
-        - DynamoDBCrudPolicy:
-            TableName: !Ref StateTable
         - Statement:
             - Effect: Allow
+              Action: [dynamodb:GetItem, dynamodb:Query, dynamodb:PutItem]
+              Resource: !GetAtt StateTable.Arn
+            - Effect: Allow
               Action: ssm:GetParameter
-              Resource: !Sub arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/trading-bot/*
+              Resource:
+                - !Sub arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/trading-bot/alpaca/key_id
+                - !Sub arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/trading-bot/alpaca/secret
+                - !Sub arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/trading-bot/watchlist
       Events:
         LocalSession:
           Type: ScheduleV2
           Properties:
             ScheduleExpression: !Ref SignalSchedule
+            ScheduleExpressionTimezone: America/New_York
+            FlexibleTimeWindow:
+              Mode: 'OFF'
+            State: ENABLED
+
+        EarlySession:
+          Type: ScheduleV2
+          Properties:
+            ScheduleExpression: cron(40 12 ? * MON-FRI *)
             ScheduleExpressionTimezone: America/New_York
             FlexibleTimeWindow:
               Mode: 'OFF'
@@ -129,17 +154,30 @@ Resources:
           MAX_ORDER_USD: !Ref MaxOrderUsd
           MAX_SIGNAL_AGE_MIN: '360'
       Policies:
-        - DynamoDBCrudPolicy:
-            TableName: !Ref StateTable
         - Statement:
             - Effect: Allow
+              Action: [dynamodb:GetItem, dynamodb:Query, dynamodb:PutItem, dynamodb:DeleteItem]
+              Resource: !GetAtt StateTable.Arn
+            - Effect: Allow
               Action: ssm:GetParameter
-              Resource: !Sub arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/trading-bot/*
+              Resource:
+                - !Sub arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/trading-bot/alpaca/key_id
+                - !Sub arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/trading-bot/alpaca/secret
+                - !Sub arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/trading-bot/watchlist
       Events:
         LocalSession:
           Type: ScheduleV2
           Properties:
             ScheduleExpression: !Ref ExecutorSchedule
+            ScheduleExpressionTimezone: America/New_York
+            FlexibleTimeWindow:
+              Mode: 'OFF'
+            State: ENABLED
+
+        EarlySession:
+          Type: ScheduleV2
+          Properties:
+            ScheduleExpression: cron(45 12 ? * MON-FRI *)
             ScheduleExpressionTimezone: America/New_York
             FlexibleTimeWindow:
               Mode: 'OFF'
@@ -155,14 +193,18 @@ Resources:
         Variables:
           DASHBOARD_BUCKET: !Ref DashboardBucket
       Policies:
-        - DynamoDBCrudPolicy:
-            TableName: !Ref StateTable
-        - S3CrudPolicy:
-            BucketName: !Ref DashboardBucket
         - Statement:
             - Effect: Allow
+              Action: [dynamodb:GetItem, dynamodb:Query, dynamodb:PutItem, dynamodb:DeleteItem]
+              Resource: !GetAtt StateTable.Arn
+            - Effect: Allow
               Action: ssm:GetParameter
-              Resource: !Sub arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/trading-bot/*
+              Resource:
+                - !Sub arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/trading-bot/alpaca/key_id
+                - !Sub arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/trading-bot/alpaca/secret
+            - Effect: Allow
+              Action: s3:PutObject
+              Resource: !Sub ${DashboardBucket.Arn}/data.json
       Events:
         LocalSession:
           Type: ScheduleV2
@@ -172,6 +214,219 @@ Resources:
             FlexibleTimeWindow:
               Mode: 'OFF'
             State: ENABLED
+
+  MonitorFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: src/
+      Handler: monitor_handler.lambda_handler
+      Description: Audit expected session records and unresolved paper orders after publication.
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: [dynamodb:GetItem, dynamodb:Query]
+              Resource: !GetAtt StateTable.Arn
+            - Effect: Allow
+              Action: ssm:GetParameter
+              Resource:
+                - !Sub arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/trading-bot/alpaca/key_id
+                - !Sub arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/trading-bot/alpaca/secret
+      Events:
+        CheckSession:
+          Type: ScheduleV2
+          Properties:
+            ScheduleExpression: cron(50 17 ? * * *)
+            ScheduleExpressionTimezone: America/New_York
+            FlexibleTimeWindow:
+              Mode: 'OFF'
+            State: ENABLED
+
+  SignalErrors:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: Inspect Signal Lambda errors and the affected session before replay.
+      Namespace: AWS/Lambda
+      MetricName: Errors
+      Dimensions:
+        - Name: FunctionName
+          Value: !Ref SignalFunction
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: !If [HasAlertTopic, [!Ref AlertTopicArn], !Ref 'AWS::NoValue']
+
+  ExecutorErrors:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: Inspect Executor Lambda errors and the affected session before replay.
+      Namespace: AWS/Lambda
+      MetricName: Errors
+      Dimensions:
+        - Name: FunctionName
+          Value: !Ref ExecutorFunction
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: !If [HasAlertTopic, [!Ref AlertTopicArn], !Ref 'AWS::NoValue']
+
+  ReporterErrors:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: Inspect Reporter Lambda errors and the affected session before replay.
+      Namespace: AWS/Lambda
+      MetricName: Errors
+      Dimensions:
+        - Name: FunctionName
+          Value: !Ref ReporterFunction
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: !If [HasAlertTopic, [!Ref AlertTopicArn], !Ref 'AWS::NoValue']
+
+  MonitorErrors:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: Inspect Monitor Lambda errors and the affected session before replay.
+      Namespace: AWS/Lambda
+      MetricName: Errors
+      Dimensions:
+        - Name: FunctionName
+          Value: !Ref MonitorFunction
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: !If [HasAlertTopic, [!Ref AlertTopicArn], !Ref 'AWS::NoValue']
+
+  MonitorHeartbeat:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: Check the daily monitor schedule, invoke role and function throttles.
+      Namespace: AWS/Lambda
+      MetricName: Invocations
+      Dimensions:
+        - Name: FunctionName
+          Value: !Ref MonitorFunction
+      Statistic: Sum
+      Period: 21600
+      EvaluationPeriods: 6
+      Threshold: 1
+      ComparisonOperator: LessThanThreshold
+      TreatMissingData: breaching
+      AlarmActions: !If [HasAlertTopic, [!Ref AlertTopicArn], !Ref 'AWS::NoValue']
+
+  MissingDecisionAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: Inspect missing RUN or no-trade sessions. Never synthesize a late signal.
+      Namespace: PaperLedger
+      MetricName: MissingDecision
+      Dimensions:
+        - Name: FunctionName
+          Value: !Ref MonitorFunction
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: !If [HasAlertTopic, [!Ref AlertTopicArn], !Ref 'AWS::NoValue']
+
+  MissingExecutionAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: Check skipped or missing executor attempts and reconcile before retrying.
+      Namespace: PaperLedger
+      MetricName: MissingExecution
+      Dimensions:
+        - Name: FunctionName
+          Value: !Ref MonitorFunction
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: !If [HasAlertTopic, [!Ref AlertTopicArn], !Ref 'AWS::NoValue']
+
+  OverduePublicationAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: Check missing closes and failed S3 upload. Replay the reporter in date order.
+      Namespace: PaperLedger
+      MetricName: OverduePublication
+      Dimensions:
+        - Name: FunctionName
+          Value: !Ref MonitorFunction
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: !If [HasAlertTopic, [!Ref AlertTopicArn], !Ref 'AWS::NoValue']
+
+  UnresolvedSubmissionsAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: Verify uncertain client IDs with the paper broker before resuming. Never resubmit blindly.
+      Namespace: PaperLedger
+      MetricName: UnresolvedSubmissions
+      Dimensions:
+        - Name: FunctionName
+          Value: !Ref MonitorFunction
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: !If [HasAlertTopic, [!Ref AlertTopicArn], !Ref 'AWS::NoValue']
+
+  RejectedOrdersAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: Review private order rejection codes and account restrictions. Do not resubmit blindly.
+      Namespace: PaperLedger
+      MetricName: RejectedOrders
+      Dimensions:
+        - Name: FunctionName
+          Value: !Ref MonitorFunction
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: !If [HasAlertTopic, [!Ref AlertTopicArn], !Ref 'AWS::NoValue']
+
+  BlockedExitsAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: Review oversized or rejected risk reductions and current broker positions. Do not split orders.
+      Namespace: PaperLedger
+      MetricName: BlockedExits
+      Dimensions:
+        - Name: FunctionName
+          Value: !Ref MonitorFunction
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: !If [HasAlertTopic, [!Ref AlertTopicArn], !Ref 'AWS::NoValue']
 
   DashboardBucket:
     Type: AWS::S3::Bucket
@@ -241,6 +496,8 @@ Outputs:
     Value: !Ref ExecutorFunction
   ReporterFunctionName:
     Value: !Ref ReporterFunction
+  MonitorFunctionName:
+    Value: !Ref MonitorFunction
   DashboardBucketName:
     Value: !Ref DashboardBucket
   DashboardDistributionId:

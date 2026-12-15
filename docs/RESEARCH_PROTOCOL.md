@@ -1,0 +1,23 @@
+# Interpreting research outputs
+
+Treat earlier performance and significance claims, including numbers in older design notes, source comments and exported model metadata, as historical until independently rerun. These corrections establish no performance change. The screened list has hindsight and survivorship biases. Calendar gaps affecting every feed cannot be detected from an observed union alone.
+
+## Timing and cash
+
+The daily research CLIs use signals known at a finalized close, place simulated changes at the **next** close, and give the intervening return to the old holdings. Only later changes accrue to newly bought units. This differs from the scheduled near-close decision and same-session simulated closing valuation. A true near-close replay requires timestamped pre-cutoff inputs. The close-only files cannot supply them.
+
+Use the shared cash book for both strategy and reference. Turnover is gross executed buy plus sell notional divided by marked pretrade equity. A 5 basis point cost applies on each side, including entry. Cash limits scale purchases, idle cash earns zero, and the initial budget is a drawdown peak. Multi-asset CSV evaluation starts after common inception and 210 prior observations, rejects gaps, and retains the warm-up when restricting the comparison window. The single-stock strategy matrix uses each asset's own calendar. Compare only common dates within a column.
+
+## Models and labels
+
+The panel uses the sorted union of observed session dates. At an origin, require complete features and a price at the exact fifth subsequent session for the standard five-session horizon. Require at least three contributors including the focal stock and 80% coverage of feature-eligible stocks. Compare with the median of those same-endpoint returns. The endpoint must precede the fit quarter. Gaps never move a label to a later observation. The original single-stock trainer uses that asset's dates and directional labels separately.
+
+New features use `rsi-v2`. Rising, falling and constant series converge to 100, 0 and 50. Existing unversioned artifacts continue to use the legacy `rsi-v1` path, including the original zero-loss behavior. Numeric inference fixtures check the three archived models. Changes to source hashes alone are insufficient to infer a change in predictions.
+
+Report rank correlation (IC) on dates with at least five scores and nonconstant ranks. The 95% interval uses 1,000 circular block bootstrap draws with seed 7 and blocks twice the horizon. It is unavailable with fewer than two blocks. The secondary estimate samples every horizon-th usable observation to avoid overlapping labels. Interpret these as sensitivity checks, especially on short histories.
+
+The two ML books smooth probabilities and reserve a fixed slot per pick. Unfilled slots remain cash. Overlap is the mean sum of common portfolio weights across shared decision dates. The rotation comparator uses pre-evaluation momentum history and ranks only symbols with ML scores on that decision date. A shorter history cannot enter the comparison early on momentum alone. Buy once and daily equal weight use the same initial cohort and are separate comparisons. A required holding or target without a valuation price blocks the result.
+
+## Reproduction
+
+Keep the input files with the output manifest, configuration, daily results and model candidates. If the ranking evaluator rejects a valuation after walk-forward training, it saves predictions and an invalid manifest in a separate `incomplete-*` directory. These files are for diagnosis only. Correct the input and rerun in a fresh directory before evaluating or exporting candidates. Manifests capture the checked-out revision, source and dated close fingerprints, windows, policy, parameters and execution convention. File hashes distinguish working-tree changes at the same commit. Downloaded data can be revised. For exact reproduction, retain the original data privately. Do not infer readiness for model promotion from fixture results.

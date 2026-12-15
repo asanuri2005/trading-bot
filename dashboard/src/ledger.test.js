@@ -1,0 +1,189 @@
+import test, { after } from "node:test";
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import { fileURLToPath } from "node:url";
+import React from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { createServer } from "vite";
+import * as m from "./metrics.js";
+
+// Compile the actual JSX with the existing Vite stack, without opening a port.
+const vite = await createServer({
+  root: fileURLToPath(new URL("../", import.meta.url)),
+  configFile: false, server: { middlewareMode: true, hmr: false, watch: null },
+  optimizeDeps: { noDiscovery: true },
+});
+after(() => vite.close());
+const ui = await vite.ssrLoadModule("/src/App.jsx");
+const sample = JSON.parse(await readFile(new URL("../public/sample-data.json", import.meta.url)));
+const render = (data, props = {}) => renderToStaticMarkup(React.createElement(ui.Ledger, { data, ...props }));
+
+test("unavailable inputs never tie a known return or compute a spread", () => {
+  const first = { name: "A", cum_ret: 0.1 };
+  assert.equal(m.leaderGap([first, { name: "B" }]).gap, null);
+  const unknown = { series: [{ date: "2026-08-10", cum_ret: null }] };
+  assert.deepEqual(m.identicalBooks([{ name: "A", ...unknown }, { name: "B", ...unknown }]), {});
+  assert.equal(m.percentagePoints(null), "—");
+});
+
+test("cash, benchmark gap and drawdown use common initial capital", () => {
+  const book = { cum_ret: -.1, cash: 90, equity: 900, series: [{ cum_ret: -.1 }] };
+  const stats = m.bookStats(book, { cum_ret: -.15 });
+  assert.equal(stats.cash, .1);
+  assert.ok(Math.abs(stats.drawdown + .1) < 1e-10);
+  assert.ok(Math.abs(stats.gap - .05) < 1e-10);
+  assert.equal(m.bookStats({}).gap, null);
+  assert.equal(m.bookStats({}).cash, null);
+  assert.equal(m.bookStats({}).drawdown, null);
+  assert.ok(Math.abs(m.bookStats({ ...book, series: [{ cum_ret: .2 }, { cum_ret: -.1 }] }).drawdown + .25) < 1e-10);
+});
+
+test("sample requires explicit opt-in and live errors propagate without fallback", async () => {
+  const calls = [];
+  const fail = async (path) => { calls.push(path); return { ok: false }; };
+  await assert.rejects(m.readSnapshot("?sample=0", fail));
+  await assert.rejects(m.readSnapshot("", fail));
+  assert.deepEqual(calls, ["data.json", "data.json"]);
+  const fixture = await m.readSnapshot("?sample=1", async (path) => {
+    assert.equal(path, "sample-data.json");
+    return { ok: true, json: async () => sample };
+  });
+  assert.equal(fixture.sample, true);
+  assert.deepEqual(fixture.data, sample);
+  await assert.rejects(m.readSnapshot("", async () => ({ ok: true, json: async () => sample })));
+});
+
+test("changed includes exits, active excludes flats, filters combine and paging clamps", () => {
+  const rows = [
+    { strategy: "a", symbol: "ONE", weight: 0, previous_weight: .1 },
+    { strategy: "a", symbol: "TWO", weight: .2, previous_weight: .2 },
+    { strategy: "b", symbol: "TWO", weight: .3, previous_weight: 0 },
+  ];
+  assert.equal(m.defaultView(rows), "changed");
+  assert.equal(m.defaultView([{ weight: 0 }]), "active");
+  assert.deepEqual(m.filterTargets(rows, "changed"), [rows[0], rows[2]]);
+  assert.deepEqual(m.filterTargets(rows, "active"), rows.slice(1));
+  assert.deepEqual(m.filterTargets(rows, "all", " tw ", "a"), [rows[1]]);
+  assert.equal(m.filterTargets(rows, "all").length, 3);
+  assert.deepEqual(m.pageOf(rows, 9, 2).rows, [rows[2]]);
+  assert.deepEqual(m.pageOf(rows, -1, 2).rows, rows.slice(0, 2));
+});
+
+test("publication and broker refresh freshness are separate from fetch time", () => {
+  const deadline = "2026-08-10T17:45:00-04:00";
+  const input = { next_publication_due_at: deadline, orders_refreshed: false };
+  assert.equal(m.freshness(input, Date.parse(deadline) - 1).publication, false);
+  assert.equal(m.freshness(input, Date.parse(deadline)).publication, true);
+  assert.equal(m.freshness(input, 0).orders, true);
+  assert.equal(m.freshness({}, 0).publication, null);
+  assert.equal(m.freshness({}, 0).orders, null);
+  const oldRefresh = { as_of: "2026-08-10", orders_refreshed: true,
+    orders_refreshed_at: "2026-08-07T19:50:00Z", next_publication_due_at: deadline };
+  assert.equal(m.freshness(oldRefresh, Date.parse(deadline) - 1).orders, true);
+  assert.equal(m.freshness({ ...oldRefresh, orders_refreshed_at: "2026-08-10T21:20:00Z" },
+    Date.parse(deadline) - 1).orders, false);
+});
+
+test("the fictional comparison has eight books and consistent combined exposure", () => {
+  assert.equal(sample.schema_version, 3);
+  assert.equal(sample.strategies.length, 8);
+  assert.equal(sample.targets.length, 400);
+  const symbols = sample.execution.symbols;
+  assert.equal(symbols.length, 50);
+  for (const state of ["blocked", "deferred", "partially_filled"]) {
+    assert.ok(symbols.some(row => row.status === state));
+  }
+  for (const row of symbols) {
+    assert.equal(Object.keys(row.contributions).length, 7);
+    assert.equal(row.contributions.buy_and_hold, undefined);
+    if (row.target_qty == null) continue;
+    assert.ok(Math.abs(Object.values(row.contributions).reduce((a,b) => a+b, 0) - row.target_qty) < 1e-8);
+    assert.ok(Math.abs(row.proposed_qty - row.filled_qty - row.residual_qty) < 1e-8);
+  }
+});
+
+test("v2 stays cash inclusive and missing fields stay unavailable on legacy snapshots", () => {
+  const partial = [{ name: "a", cum_ret: .1, series: [{ date: "2026-08-10", cum_ret: .1 }] },
+    { name: "b", series: [{ date: "2026-08-10" }] }];
+  const v2 = render({ schema_version: 2, strategies: partial });
+  assert.match(v2, /\+10\.00%/);
+  assert.match(v2, /Active targets/);
+  assert.doesNotMatch(v2, /Legacy comparison|NaN|undefined/);
+  const legacy = render({ strategies: partial });
+  assert.match(legacy, /Legacy comparison/);
+  assert.doesNotMatch(legacy, /NaN|undefined|all books identical/);
+});
+
+test("keyboard controls expose chart metric, disclosure and quick navigation", () => {
+  const html = render(sample, { sample: true });
+  assert.match(html, /Sample data/);
+  assert.match(html, /href="#orders"/);
+  assert.match(html, /<summary[^>]*>/);
+  assert.match(html, /<input[^>]+type="search"/);
+  assert.match(html, /Changed targets/);
+  assert.match(html, /data-label="Average fill"/);
+  assert.match(html, /data-label="Previous"/);
+  assert.doesNotMatch(html, /class="[^"]*undefined[^"]*"/);
+  assert.ok(html.indexOf('id="orders"') < html.indexOf('id="targets"'));
+  assert.doesNotMatch(html, /uses whole shares|every day so far/);
+  let active = "ret", focused = false;
+  const toggle = ui.ChartMetric({ metric: active, onChange: (value) => { active = value; } });
+  const buttons = toggle.props.children;
+  assert.equal(buttons[0].props["aria-pressed"], true);
+  buttons[1].props.onClick();
+  assert.equal(active, "usd");
+  buttons[1].props.onKeyDown({ key: "ArrowLeft", preventDefault() {},
+    currentTarget: { previousElementSibling: { focus() { focused = true; } } } });
+  assert.equal(active, "ret");
+  assert.equal(focused, true);
+});
+
+test("fetch errors, stale orders, dry-run and skipped execution are visible together", () => {
+  const html = render({ ...sample, stale_publication: true, orders_refreshed: false,
+    missing_inputs: ["SIM01"], execution: { dry_run: true, status: "skipped", reason: "open orders" } },
+    { error: true });
+  for (const phrase of ["Refresh failed", "Publication overdue", "Order refresh stale",
+    "Dry run", "Execution skipped", "open orders", "SIM01"]) assert.ok(html.includes(phrase), phrase);
+});
+
+test("unknown broker state and later attempts cannot look like an empty order history", () => {
+  const outage = render({ ...sample, trades: null, orders_refreshed: false,
+    execution: { status: "unavailable", blocked_exits: null, unresolved_submissions: null } });
+  assert.match(outage, /Order history unavailable/);
+  assert.match(outage, /Blocked exit status unavailable/);
+  assert.doesNotMatch(outage, /No broker orders recorded/);
+  const valid = render({ ...sample, trades: [], execution: { ...sample.execution,
+    latest_attempt: { status: "skipped", reason: "open orders", dry_run: false } } });
+  assert.match(valid, /No broker orders recorded/);
+  assert.match(valid, /Later attempt skipped/);
+  assert.match(valid, /open orders/);
+  assert.doesNotMatch(valid, /Blocked exit status unavailable/);
+});
+
+test("common omissions in signal history are visible with dates and symbols", () => {
+  const html = render({ ...sample, dropped_history_dates: { "2026-09-14": ["SIM02", "SIM03"] } });
+  assert.match(html, /Signal history omitted/);
+  assert.ok(html.includes("2026-09-14"));
+  assert.ok(html.includes("SIM02, SIM03"));
+  assert.doesNotMatch(render(sample), /Signal history omitted/);
+});
+
+test("skipped paper run and refused symbols are visible without implying a fill", () => {
+  const skipped = render({ ...sample, execution: { status: "skipped", dry_run: false, reason: "market closed",
+    latest_attempt: { status: "preview", dry_run: true } } });
+  assert.match(skipped, /Execution skipped/);
+  assert.match(skipped, /Later dry run/);
+  assert.doesNotMatch(skipped, /Showing the paper execution/);
+  const refused = render({ ...sample, execution: { ...sample.execution,
+    symbols: sample.execution.symbols.map(r => r.symbol === "SIM01" ? { ...r, status: "rejected" } : r) } });
+  assert.match(refused, /Rejected orders · SIM01/);
+});
+
+test("history omissions disclose cross-stock effects and verified valuations remain distinct", () => {
+  const html = render({ ...sample, dropped_history_dates: { "2026-09-14": ["SIM02"] },
+    verified_closes: { "2026-09-15": ["SIM03"] } });
+  assert.match(html, /can change signals for other stocks/i);
+  assert.match(html, /Verified valuation close/);
+  assert.match(html, /2026-09-15/);
+  assert.doesNotMatch(render(sample), /Verified valuation close|can change signals for other stocks/i);
+});

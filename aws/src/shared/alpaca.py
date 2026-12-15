@@ -16,6 +16,7 @@ import urllib.request
 TRADING_PAPER = "https://paper-api.alpaca.markets"
 DATA_BASE = "https://data.alpaca.markets"
 
+REFUSAL_STATUSES = frozenset({400, 401, 403, 404, 405, 415, 422, 429})
 RETRY_STATUSES = {429, 500, 502, 503, 504}
 RETRY_DELAYS_S = (1, 3)  # waits before the second and third attempts of a read
 
@@ -25,10 +26,28 @@ RETRY_DELAYS_S = (1, 3)  # waits before the second and third attempts of a read
 REQUESTS_PER_MINUTE = 180
 
 
+def numeric_code(value):
+    """Only bounded positive integer codes may enter private order evidence."""
+    if type(value) is int:
+        return value if 0 < value < 10**10 else None
+    if isinstance(value, str) and 1 <= len(value) <= 10 and value.isascii() and value.isdigit():
+        return int(value) or None
+    return None
+
+
 class AlpacaError(RuntimeError):
-    def __init__(self, message, status=None):
-        super().__init__(message)
+    def __init__(self, message, status=None, *, submission=False, broker_code=None):
+        # Keep broker error bodies out of submission exceptions and logs.
+        super().__init__(f"order submission failed (HTTP {status})" if submission else message)
         self.status = status
+        self.broker_code = numeric_code(broker_code)
+        # An ID collision can indicate an earlier acceptance. Recover it by ID.
+        detail = str(message).lower().replace("_", " ").replace("-", " ")
+        self.definite_refusal = (
+            status in REFUSAL_STATUSES
+            and bool(detail.strip()) and not any(word in detail for word in (
+                "duplicate", "unique", "already exists", "client order id",
+                "timeout", "timed out", "conflict")))
 
 
 class Alpaca:
@@ -49,7 +68,7 @@ class Alpaca:
 
     # ------------------------------------------------------------ plumbing
     def _request(self, base: str, method: str, path: str,
-                 params: dict | None = None, body: dict | None = None):
+                 params: dict | None = None, body: dict | None = None, *, before_send=None):
         url = base + path
         if params:
             url += "?" + urllib.parse.urlencode(params)
@@ -71,12 +90,25 @@ class Alpaca:
         for attempt in range(attempts):
             last = attempt == attempts - 1
             self._pace()
+            if before_send:
+                before_send()
             try:
                 with urllib.request.urlopen(req, timeout=20) as resp:
                     payload = resp.read().decode()
                 return json.loads(payload) if payload else {}
             except urllib.error.HTTPError as exc:
-                detail = exc.read().decode(errors="replace")[:300]
+                raw = exc.read()
+                if method == "POST":
+                    try:
+                        error = json.loads(raw)
+                    except (UnicodeError, ValueError):
+                        error = None
+                    if not isinstance(error, dict):
+                        error = {}
+                    message = error.get("message")
+                    raise AlpacaError(message if isinstance(message, str) else "",
+                                      exc.code, submission=True, broker_code=error.get("code")) from exc
+                detail = raw.decode(errors="replace")[:300]
                 if last or exc.code not in RETRY_STATUSES:
                     raise AlpacaError(f"{method} {path} -> HTTP {exc.code}: {detail}",
                                       exc.code) from exc
@@ -125,13 +157,22 @@ class Alpaca:
 
     def order_by_client_id(self, client_id):
         try:
-            return self._request(self.trading_base, "GET",
-                                 "/v2/orders:by_client_order_id",
-                                 {"client_order_id": client_id})
+            order = self._request(self.trading_base, "GET", "/v2/orders:by_client_order_id",
+                                  {"client_order_id": client_id})
+            if (not isinstance(order, dict) or not order.get("id")
+                    or order.get("client_order_id") != client_id):
+                raise AlpacaError("invalid order lookup response")
+            return order
         except AlpacaError as exc:
             if exc.status == 404:
                 return None
             raise
+
+    def trade_at(self, symbol, start, end):
+        """Last IEX print inside an inclusive, bounded historical interval."""
+        result = self._request(self.data_base, "GET", f"/v2/stocks/{symbol}/trades",
+                               {"start": start, "end": end, "sort": "desc", "limit": 1, "feed": "iex"})
+        return next(iter(result.get("trades") or []), None)
 
     def latest_trade(self, symbol):
         return self._request(self.data_base, "GET", f"/v2/stocks/{symbol}/trades/latest",
@@ -159,12 +200,13 @@ class Alpaca:
     def positions(self) -> list[dict]:
         return self._request(self.trading_base, "GET", "/v2/positions")
 
-    def submit_order(self, symbol: str, qty: int, side: str,
-                     client_order_id: str | None = None) -> dict:
+    def submit_order(self, symbol: str, qty, side: str,
+                     client_order_id: str | None = None, *, before_send=None) -> dict:
         body = {
             "symbol": symbol, "qty": str(qty), "side": side,
             "type": "market", "time_in_force": "day",
         }
         if client_order_id:
             body["client_order_id"] = client_order_id
-        return self._request(self.trading_base, "POST", "/v2/orders", body=body)
+        return self._request(self.trading_base, "POST", "/v2/orders", body=body,
+                             before_send=before_send)
