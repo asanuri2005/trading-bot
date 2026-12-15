@@ -188,3 +188,28 @@ An independent review of the previous section found two problems. Both were repr
 | RSI-2 forgot older positions | With 210 sessions, 4 of 1,004 synthetic holdings were dropped, all held 13 sessions or longer. The history is now up to 260 sessions with the same minimum of 210. None were dropped in the same comparison. Older gaps shorten the history instead of blocking. A three-session halt still blocks 2 decisions, and six straight missing sessions still block until 210 complete ones follow. The timing policy is now v5. |
 
 The correction was also exercised against an emulated DynamoDB, including real transaction conditions. No service, broker or cloud account was contacted.
+
+## Review of 771174e
+
+Local branch paper-ledger-safety. Preserve the two existing commits, frozen models, watchlist and dry-run default. Use only local tests and simulated services.
+
+- [x] Reproduce the forgotten near-close entry, long holding, ensemble vote and genuine exit. Carry forward the last decision.
+- [x] Reproduce provider restoration followed by disappearance. Require approval for an unused prior basis.
+- [x] Reproduce stale corrections, changed neighbouring prices and reference reuse. Bind the preview to the reviewed state.
+- [x] Run full suites, smoke and packaging checks, review the diff and update the operator notes.
+
+### Local results
+
+- The first focused run had nine failing assertions in 43 tests. Both the saved near-close entry and the corresponding ensemble vote vanished, a daily close invented an entry, and an extended holding was lost. A separate failing late-bar case showed an older input could reverse a newer decision. The last actual RUN now supplies RSI state for both books. Only a fresh input advances it. The inception replay, indicator history, other votes, research path and rotation logic remain intact. Timing v6 requires a fresh experiment ID.
+- A stale 18.975 review could reappear after the provider supplied 19.69 and then lost its bar. The reporter now requires evidence of actual use in the previous LEDGER or a fresh approval specific to the next session. The [procedure](VERIFIED_CLOSE.md) permits archiving the unused review without editing either a used price or a frozen day.
+- Tests also reproduced stale correction previews after a changed previous record, revised neighbouring prices and recycled references. The digest includes the exact prior record and comparison prices. Archived references remain reserved for the same experiment, ticker and price date. Existing records remain readable and completed writes are idempotent.
+- Focused strategy and replay tests passed 38/38. Focused close, replay and reporting tests passed 34/34. Final Python 3.12 discovery passed 241/241 including both additional fallback cases and the 30-report outage. A separate seeded check matched 335 decisions against independently calculated RSI entry and exit conditions and the corresponding ensemble votes across 210 to 260 completed bars, including 17 entries, 16 exits and 41 retained holdings.
+- Node 22 dashboard tests passed 19/19 and the Vite build passed. The classifier feature-name and frontend bundle-size warnings remain. Template lint, SAM validation and local SAM build passed. All four packages match their Python and JSON sources. SAM relies on the managed dependency layer. Both smoke CSVs match the prior 754-session run byte for byte. Frozen models, watchlist and dry-run default remain unchanged. Python 3.11 syntax was checked without a 3.11 runtime.
+- Release remains separate. Repeat any outstanding price previews, use a new experiment ID for v6, keep dry-run enabled and follow the [operator guide](../GUIDE.md). The first RSI decision still depends on bounded history. A missing price without reviewed evidence remains blocking. No hosted broker, AWS, CI or account behavior was tested.
+
+## Review of the uncommitted v6 changes
+
+- [x] Recording a close during trading hours. The confirmation covered today's unfinished daily bar, so it expired as that bar moved, and a spike in it widened the accepted price range. Only closed sessions now count as neighbours. Both new tests failed first.
+- [x] Late bars. RSI-2 kept its position when only older prices were available, while the other books recalculated on them. Every book now keeps its last weights and the RUN records `held_from`. The per-strategy freeze this replaced is removed. A new test failed first, and a second covers the late bar after a missed day, which still decides normally.
+
+Both changes are part of timing policy v6, which has not been started. Final Python 3.12 discovery passed 245/245. No hosted broker, AWS or CI behavior was tested.

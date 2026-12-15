@@ -161,11 +161,20 @@ class RSIMeanReversion:
         self.exit_sma, self.regime = exit_sma, regime
         self.name = f"rsi{period}_lt{int(buy_below)}_r{regime}"
 
+    def _conditions(self, c):
+        rsi = _rsi(c, self.period)
+        enter = (c > _sma(c, self.regime)) & (rsi < self.buy_below)
+        leave = c > _sma(c, self.exit_sma)
+        return enter.to_numpy(), leave.to_numpy()
+
+    def decision_signal(self, prices, previous):
+        """Advance the saved decision once, using only the latest conditions."""
+        enter, leave = self._conditions(prices["close"])
+        return int(not leave[-1] if previous[self.name] else enter[-1])
+
     def signals(self, prices: pd.DataFrame) -> pd.Series:
         c = prices["close"]
-        rsi = _rsi(c, self.period)
-        enter = ((c > _sma(c, self.regime)) & (rsi < self.buy_below)).to_numpy()
-        leave = (c > _sma(c, self.exit_sma)).to_numpy()
+        enter, leave = self._conditions(c)
         sig = np.zeros(len(c), dtype=int)
         in_pos = False
         for t in range(len(c)):
@@ -399,6 +408,12 @@ class Ensemble:
             TimeSeriesMomentum(126), RSIMeanReversion(), DonchianBreakout()]
         self.min_votes = min_votes
         self.name = f"ens_{min_votes}of{len(self.members)}"
+
+    def decision_signal(self, prices, previous):
+        """Use each member's own saved state, independent of the combined vote."""
+        votes = sum(m.decision_signal(prices, previous) if hasattr(m, "decision_signal")
+                    else m.signals(prices).iloc[-1] for m in self.members)
+        return int(votes >= self.min_votes)
 
     def signals(self, prices: pd.DataFrame) -> pd.Series:
         votes = sum(m.signals(prices) for m in self.members)

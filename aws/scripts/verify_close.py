@@ -12,12 +12,23 @@ from shared import experiment as exp, runtime, verified_close
 from shared.alpaca import TRADING_PAPER
 
 
-def _check_correction(old, details, valuation):
-    """An unused entry may be replaced by a new one that names it."""
-    if (details.get("corrects") != old["reference"] or details["reference"] == old["reference"]
-            or old.get("valuation_date", old["date"]) != valuation):
-        raise ValueError("conflicting verified close already recorded. To replace an unused entry, "
-                         "use a new reference and name the recorded one in corrects")
+def _check_correction(table, old, details, valuation):
+    """Only unused reviews can be corrected or reassigned to a prior basis."""
+    symbol, date = details["symbol"], details["date"]
+    if (old["symbol"] != symbol or old["date"] != date
+            or details.get("corrects") != old["reference"] or details["reference"] == old["reference"]):
+        raise ValueError("use a new reference and name the recorded one in corrects")
+    old_valuation = old.get("valuation_date", date)
+    if old_valuation != valuation:
+        # The original date is immutable. Allow approval for the next
+        # session only if the original ledger used a provider price.
+        ledger = exp.get(table, "LEDGER", date)
+        if old_valuation != date or not ledger or verified_close.used_for_close(ledger, symbol, date):
+            raise ValueError("cannot change valuation date for this review")
+    for archived in exp.history(table, verified_close.replaced_kind(symbol)):
+        evidence = archived["evidence"]
+        if evidence["date"] == date and evidence["reference"] == details["reference"]:
+            raise ValueError("reference already used for this close")
 
 
 def verify_close(table, broker, details, *, apply=False, confirmation=None):
@@ -35,19 +46,20 @@ def verify_close(table, broker, details, *, apply=False, confirmation=None):
         config = exp.get(table, "CONFIG", "settings")
         if not config or symbol not in config["universe"]:
             raise ValueError("unknown experiment or symbol")
-        token = exp.digest([table.name, config, details])
-        if apply and confirmation != token:
-            raise ValueError("review the exact evidence with --check first")
         result = dict(symbol=symbol, date=date, valuation_date=valuation,
-                      adjusted_close=details["adjusted_close"], confirmation=token)
+                      adjusted_close=details["adjusted_close"])
         stored = table.get_item(Key=exp._key(kind, date), ConsistentRead=True).get("Item")
         previous = json.loads(stored["payload"]) if stored else None
         if previous:
             if previous["config_hash"] != exp.digest(config):
                 raise ValueError("conflicting verified close already recorded")
             if previous["evidence"] == details:
-                return dict(result, status="recorded")
-            _check_correction(previous["evidence"], details, valuation)
+                # Idempotent retry of a completed write, including legacy records.
+                original = previous.get("confirmation") or exp.digest([table.name, config, details])
+                if apply and confirmation != original:
+                    raise ValueError("confirmation does not match the recorded review")
+                return dict(result, status="recorded", confirmation=original)
+            _check_correction(table, previous["evidence"], details, valuation)
             result["replaces"] = previous["evidence"]["adjusted_close"]
         elif "corrects" in details:
             raise ValueError("no recorded close to correct")
@@ -56,8 +68,10 @@ def verify_close(table, broker, details, *, apply=False, confirmation=None):
             raise ValueError("date outside started experiment")
         if exp.get(table, "LEDGER", valuation):
             raise ValueError("valuation already frozen")
-        sessions = {r["date"]: exp.session(r) for r in broker.calendar(date, valuation)}
-        if sorted(sessions) != sorted({date, valuation}) or exp.now() < sessions[valuation].close:
+        now = exp.now()
+        calendar = {r["date"]: exp.session(r) for r in broker.calendar(date, exp.today())}
+        sessions = [d for d in calendar if d <= valuation]
+        if sorted(sessions) != sorted({date, valuation}) or now < calendar[valuation].close:
             raise ValueError("require a closed session and at most one adjacent prior close")
         if valuation != date and not exp.get(table, "LEDGER", date):
             raise ValueError("prior-only review requires a previously valued session")
@@ -65,12 +79,23 @@ def verify_close(table, broker, details, *, apply=False, confirmation=None):
         bars = broker.daily_bars(symbol, limit=span, adjustment="all", feed="iex")
         if not bars or any(str(b["t"])[:10] == date for b in bars):
             raise ValueError("empty source history or existing bar, review provider data")
+        # Today's daily bar moves until the close. Comparing with it would let an
+        # unfinished price widen the accepted range or expire the confirmation.
+        closed = {d for d, s in calendar.items() if s.close <= now}
+        finished = [b for b in bars if str(b["t"])[:10] < date or str(b["t"])[:10] in closed]
         result["nearby_closes"] = verified_close.nearby_closes(
-            bars, date, details["adjusted_close"], details.get("large_move_reason"))
+            finished, date, details["adjusted_close"], details.get("large_move_reason"))
+        # Bind both sides of the correction and the exact comparison shown
+        # to the reviewer. The transaction also guards changes after this read.
+        prior_hash = exp.digest(previous) if previous else None
+        token = exp.digest([table.name, config, details, prior_hash, result["nearby_closes"]])
+        result["confirmation"] = token
         if not apply:
             return dict(result, status="preview")
-        record = dict(evidence=details, config_hash=exp.digest(config),
-                      recorded_at=exp.now().isoformat())
+        if confirmation != token:
+            raise ValueError("review the exact evidence and nearby prices with --check again")
+        record = dict(evidence=details, config_hash=exp.digest(config), confirmation=token,
+                      nearby_closes=result["nearby_closes"], recorded_at=exp.now().isoformat())
         item = dict(exp._key(kind, date), payload=json.dumps(record, sort_keys=True))
         evidence = [{"Put": dict(TableName=table.name, Item=item,
                                  ConditionExpression="attribute_not_exists(pk)")}]
@@ -80,7 +105,7 @@ def verify_close(table, broker, details, *, apply=False, confirmation=None):
             evidence[0]["Put"].update(ConditionExpression="#payload = :old",
                                       ExpressionAttributeNames={"#payload": "payload"},
                                       ExpressionAttributeValues={":old": stored["payload"]})
-            archive = exp._key(verified_close.replaced_kind(symbol), f"{date}#{exp.digest(previous)}")
+            archive = exp._key(verified_close.replaced_kind(symbol), f"{date}#{prior_hash}")
             evidence.append({"Put": dict(TableName=table.name, Item=dict(archive, payload=stored["payload"]),
                                          ConditionExpression="attribute_not_exists(pk)")})
         # A lost lease or concurrent valuation invalidates the reviewed write.

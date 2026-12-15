@@ -2,6 +2,7 @@
 
 Use one aligned universe. When even a single print is missing after a
 bounded lookup, all strategies fall back to the last common completed bar.
+If that bar is no newer than the last decision, every book keeps its weights.
 """
 import datetime as dt
 import json
@@ -11,9 +12,7 @@ import pandas as pd
 from shared import experiment as exp, portfolio, runtime
 
 MIN_BARS = 210  # the 200-day trend filters, plus a buffer
-# RSI-2 works out its open positions by replaying history, and can only enter
-# once the 200-day average exists. Sixty further sessions keep those entries
-# visible. With MIN_BARS alone, any position older than about 12 was dropped.
+# Seed the first RSI decision from history. Later decisions use the saved state.
 HISTORY_SESSIONS = 260
 MAX_DROPPED_DATES = 5  # at most one trading week across the common signal history
 HISTORY_DAYS = 640  # covers the 320-bar daily request, including exchange holidays
@@ -80,22 +79,33 @@ def lambda_handler(event, context):
     config = dict(universe=symbols, budget=budget, cost_bps=cost_bps,
                   strategies=[s.name for s in lineup],
                   model_hash=exp.digest(models), accounting_version=4,
-                  timing="calendar_close_minus_20_aligned_v5",
+                  timing="calendar_close_minus_20_aligned_v6",
                   history_sessions=HISTORY_SESSIONS, min_history_sessions=MIN_BARS,
                   max_dropped_history_dates=MAX_DROPPED_DATES)
     if exp.put_once(table, "CONFIG", "settings", config) != config:
         raise ValueError("Experiment settings changed. Use a new EXPERIMENT_ID.")
 
     targets, books = [], {}
-    # Stateful books (the buffered rotation) continue from what they held in
-    # the last valid batch, even across missed sessions.
+    # Reconstruct the last actual decision, skipping no-trade markers. The
+    # ensemble must know the RSI member's vote even if the ensemble was flat.
     prior = exp.previous(table, "RUN", date, required="books")
+    prior_signals = None
+    # A late bar may move the common endpoint behind the last decision. Every
+    # book then keeps its saved weights: older prices cannot revise newer ones.
+    latest_input_at = max(input_at.values())
+    hold = bool(prior and fallback) and (
+        dt.datetime.fromisoformat(latest_input_at) <= dt.datetime.fromisoformat(prior["latest_input_at"]))
+    if prior:
+        prior_signals = {s: {name: book["weights"][s] > 0 for name, book in prior["books"].items()}
+                         for s in symbols}
     for strategy in lineup:
-        held = None
-        if prior and getattr(strategy, "stateful", False):
-            weights = prior["books"].get(strategy.name, {}).get("weights", {})
-            held = {s for s, w in weights.items() if w > 0}
-        weights = portfolio.weights_for(strategy, frames, previous=held)
+        if hold:
+            weights = {s: prior["books"][strategy.name]["weights"][s] for s in symbols}
+        else:
+            held = None
+            if prior_signals is not None and getattr(strategy, "stateful", False):
+                held = {s for s, votes in prior_signals.items() if votes[strategy.name]}
+            weights = portfolio.weights_for(strategy, frames, previous=held, prior_signals=prior_signals)
         books[strategy.name] = dict(weights=weights,
                                     buy_and_hold=getattr(strategy, "buy_and_hold", False))
         for symbol, weight in weights.items():
@@ -109,12 +119,14 @@ def lambda_handler(event, context):
                    signal_timing="prior_close" if fallback else "near_close",
                    config=config, books=books, targets=targets, ts=decided.isoformat(),
                    cutoff=session.cutoff.isoformat(), earliest_fill=session.execution.isoformat(),
-                   latest_input_at=max(input_at.values()), input_at=input_at,
+                   latest_input_at=latest_input_at, input_at=input_at,
                    missing_inputs=missing)
     if late:
         payload["late_symbols"] = late
     if fallback:
         payload["prior_close_symbols"] = symbols
+    if hold:
+        payload["held_from"] = prior["date"]
     payload["run_id"] = exp.digest({k: v for k, v in payload.items() if k != "ts"})[:24]
     saved = exp.put_once(table, "RUN", date, payload)
     if saved.get("no_trade"):
@@ -122,7 +134,8 @@ def lambda_handler(event, context):
     print(json.dumps({"date": date, "run_id": saved["run_id"], "targets": len(saved["targets"]),
                       "dropped_history_dates": saved.get("dropped_history_dates", {}),
                       "late_symbols": saved.get("late_symbols", []),
-                      "prior_close_symbols": saved.get("prior_close_symbols", [])}))
+                      "prior_close_symbols": saved.get("prior_close_symbols", []),
+                      "held_from": saved.get("held_from")}))
     return {"run_id": saved["run_id"], "targets": saved["targets"]}
 
 

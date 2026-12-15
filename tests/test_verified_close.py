@@ -285,3 +285,77 @@ class VerifiedCloseTests(unittest.TestCase):
                 self.tool(code, **fix)
             self.assertFalse(exp.history(self.table, "VERIFIED_CLOSE_REPLACED#A"))
             self.table.items = items
+
+    def test_unused_price_cannot_rescale_a_restored_close_without_fresh_review(self):
+        old = dict(adjusted_close="18.975")
+        self.tool(self.tool(**old)["confirmation"], **old)
+        self.broker.bars["A"].insert(-1, self.missing)
+        self.assertEqual(self.report(MIDDLE)["verified_closes"], {})
+        frozen = exp.get(self.table, "LEDGER", MIDDLE)
+        self.broker.bars["A"].pop(-2)
+        with self.assertRaisesRegex(ValueError, "prior adjusted close"):
+            self.report()
+        self.assertIsNone(exp.get(self.table, "LEDGER", LAST))
+        fresh = dict(valuation_date=LAST, reference="fresh-basis", corrects="private-ticket",
+                     adjusted_close=str(self.missing["c"]))
+        token = self.tool(**fresh)["confirmation"]
+        self.tool(token, **fresh)
+        self.assertEqual(self.report()["verified_closes"], {MIDDLE: ["A"]})
+        self.assertEqual(exp.get(self.table, "LEDGER", MIDDLE), frozen)
+        latest = exp.get(self.table, "LEDGER", LAST)
+        self.assertEqual(latest["books"]["buy_and_hold"]["positions"],
+                         frozen["books"]["buy_and_hold"]["positions"])
+        self.assertEqual(len(exp.history(self.table, "VERIFIED_CLOSE_REPLACED#A")), 1)
+
+    def test_used_price_cannot_be_reassigned_to_next_valuation(self):
+        self.tool(self.tool()["confirmation"])
+        self.report(MIDDLE)
+        with self.assertRaises(ValueError):
+            self.tool(valuation_date=LAST, reference="new", corrects="private-ticket")
+
+    def test_change_in_nearby_closes_invalidates_preview(self):
+        code = self.tool()["confirmation"]
+        self.broker.bars["A"][-1]["c"] = 21.4
+        with self.assertRaises(ValueError):
+            self.tool(code)
+        self.assertIsNone(exp.get(self.table, "VERIFIED_CLOSE#A", MIDDLE))
+        self.assertNotEqual(self.tool()["confirmation"], code)
+
+    def test_correction_confirmation_binds_exact_prior_record(self):
+        self.tool(self.tool()["confirmation"])
+        change = dict(reference="fresh", corrects="private-ticket", adjusted_close="19.4")
+        token = self.tool(**change)["confirmation"]
+        # Simulate a replacement between --check and --apply retaining the reference.
+        item = self.table.items[("VERIFIED_CLOSE#A#test", MIDDLE)]
+        payload = json.loads(item["payload"])
+        payload["evidence"]["adjusted_close"] = "18.7"
+        item["payload"] = json.dumps(payload)
+        with self.assertRaises(ValueError):
+            self.tool(token, **change)
+        self.assertFalse(exp.history(self.table, "VERIFIED_CLOSE_REPLACED#A"))
+
+    def test_archived_close_references_cannot_be_recycled(self):
+        self.tool(self.tool()["confirmation"])
+        for old, new in [("private-ticket", "second"), ("second", "third")]:
+            correction = dict(reference=new, corrects=old)
+            self.tool(self.tool(**correction)["confirmation"], **correction)
+        self.table.page_size = 1
+        for reference in ("private-ticket", "second"):
+            with self.subTest(reference=reference), self.assertRaises(ValueError):
+                self.tool(reference=reference, corrects="third")
+
+    def test_unfinished_bar_neither_expires_a_preview_nor_widens_the_range(self):
+        today = self.broker.bars["A"][-1]
+        self.assertEqual(today["t"][:10], LAST)
+        with patch.object(exp, "now", return_value=fixture.local("10:30")):
+            preview = self.tool()
+            self.assertEqual(list(preview["nearby_closes"]), [FIRST])
+            today["c"] = 40
+            with self.assertRaisesRegex(ValueError, "outside the nearby closes"):
+                self.tool(adjusted_close="26")
+            self.assertEqual(self.tool(preview["confirmation"])["status"], "recorded")
+
+    def test_finished_bar_counts_as_a_neighbour_from_the_close(self):
+        for hm, dates in (("15:59", [FIRST]), ("16:00", [FIRST, LAST])):
+            with self.subTest(hm=hm), patch.object(exp, "now", return_value=fixture.local(hm)):
+                self.assertEqual(list(self.tool()["nearby_closes"]), dates)

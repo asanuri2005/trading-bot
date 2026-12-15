@@ -126,7 +126,7 @@ def _replay(alpaca, table, records, dates, start):
                                 for b in alpaca.daily_bars(symbol, limit=span)}
             if day in bars[symbol]:
                 return bars[symbol][day]
-            price = verified_close.lookup(table, config, symbol, day, date)
+            price = verified_close.lookup(table, config, symbol, day, date, previous=prev)
             if price is not None:
                 verified.setdefault(day, []).append(symbol)
             return price

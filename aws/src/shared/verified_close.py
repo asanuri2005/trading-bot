@@ -54,7 +54,13 @@ def nearby_closes(bars, date, price, reason=None):
     return {d: str(c) for d, c in nearby.items()}
 
 
-def lookup(table, config, symbol, day, valuation):
+def used_for_close(ledger, symbol, day):
+    """Only the frozen mark for this day can establish use as a current price."""
+    return (ledger is not None and ledger["date"] == day
+            and symbol in ledger.get("verified_closes", {}).get(day, []))
+
+
+def lookup(table, config, symbol, day, valuation, previous=None):
     """The reporter calls this only when its exact-date provider bar is absent."""
     record = exp.get(table, kind(symbol), day)
     if not record:
@@ -65,4 +71,9 @@ def lookup(table, config, symbol, day, valuation):
             or details["symbol"] != symbol or record["config_hash"] != exp.digest(config)
             or not record["recorded_at"] or details.get("valuation_date", day) > valuation):
         raise ValueError("mismatched verified close evidence")
+    if details.get("valuation_date", day) != valuation:
+        # If a provider bar won on its own day, an unused review has no
+        # authority as the next day's prior basis. Require a new review.
+        if not used_for_close(previous, symbol, day):
+            return None
     return float(details["adjusted_close"])

@@ -14,9 +14,11 @@ def positive(value):
     return math.isfinite(float(value)) and float(value) > 0
 
 
-def weights_for(strategy, frames, previous=None):
-    """Target weights for one book. `previous` is the book's holdings from the
-    last session, passed only to strategies marked `stateful`."""
+def weights_for(strategy, frames, previous=None, *, prior_signals=None):
+    """Use prior holdings for rotation and per-symbol votes for daily transitions.
+
+    With no saved decision, seed independent strategies from historical bars.
+    """
     if not frames:
         raise ValueError("empty universe")
     if getattr(strategy, "stateful", False):
@@ -25,6 +27,9 @@ def weights_for(strategy, frames, previous=None):
     elif getattr(strategy, "cross_sectional", False):
         signals = strategy.universe_signals(frames)
         slots = min(strategy.top_n, len(frames))
+    elif prior_signals is not None and hasattr(strategy, "decision_signal"):
+        signals = {s: strategy.decision_signal(px, prior_signals[s]) for s, px in frames.items()}
+        slots = len(frames)
     else:
         signals = {s: float(strategy.signals(px).iloc[-1]) for s, px in frames.items()}
         slots = len(frames)

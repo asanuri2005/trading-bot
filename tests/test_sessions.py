@@ -269,3 +269,83 @@ class WindowTests(unittest.TestCase):
         with patch.object(exp, "today", return_value=after_210):
             self.case.signal()
         self.assertEqual(exp.get(self.table, "RUN", after_210)["dropped_history_dates"], {})
+
+    def decide_rsi(self, date, price):
+        with patch.object(exp, "today", return_value=date), patch.object(
+                self.broker, "latest_trade", side_effect=lambda symbol: dict(
+                    p=price if symbol == "A" else 20, t=at("15:39").isoformat())):
+            self.case.signal()
+            return exp.get(self.table, "RUN", date)["books"]
+
+    def test_saved_near_close_rsi_entry_survives_daily_revision_and_votes_in_ensemble(self):
+        bars = self.broker.bars["A"]
+        # A prior high keeps Donchian flat. Momentum and RSI must both vote yes.
+        for bar in bars[-50:-24]:
+            bar["c"] = 20.8
+        bars[-2]["c"] = 19.56
+        entry = self.decide_rsi("2026-08-10", 19.30)
+        retained = self.decide_rsi("2026-08-11", 19.52)
+        for book in ("rsi2_lt10_r200", "ens_2of3"):
+            with self.subTest(book=book):
+                self.assertEqual(entry[book]["weights"]["A"], .25)
+                self.assertEqual(retained[book]["weights"]["A"], .25)
+        self.assertEqual(self.decide_rsi("2026-08-11", 23), retained)
+
+    def test_rsi_hold_outlives_window_and_exits_on_real_bounce(self):
+        bars = self.broker.bars["A"]
+        for n, bar in enumerate(bars):
+            bar["c"] = 30 + n * .03 if n < 250 else 37 - .3 * (n - 250)
+        name = "rsi2_lt10_r200"
+        first = self.decide_rsi(bars[250]["t"][:10], 37)
+        self.assertEqual(first[name]["weights"]["A"], .25)
+        exp.put_once(self.table, "RUN", "2026-08-07", dict(date="2026-08-07", no_trade=True))
+        held = self.decide_rsi("2026-08-10", bars[-2]["c"])
+        self.assertEqual(held[name]["weights"]["A"], .25)
+        self.assertEqual(self.decide_rsi("2026-08-11", 18)[name]["weights"]["A"], 0)
+
+    def test_daily_close_cannot_invent_an_rsi_entry_between_decisions(self):
+        self.broker.bars["A"][-2]["c"] = 19.30
+        name = "rsi2_lt10_r200"
+        self.assertEqual(self.decide_rsi("2026-08-10", 19.70)[name]["weights"]["A"], 0)
+        # A modest recovery puts RSI above 10 but price still below the exit average.
+        self.assertEqual(self.decide_rsi("2026-08-11", 19.40)[name]["weights"]["A"], 0)
+
+    def test_late_bar_fallback_cannot_exit_rsi_using_price_before_entry(self):
+        name = "rsi2_lt10_r200"
+        first = self.decide_rsi("2026-08-10", 19.30)
+        self.assertEqual(first[name]["weights"]["A"], .25)
+        self.broker.bars["B"].pop(-2)
+        fallback = self.decide_rsi("2026-08-11", 24)
+        run = exp.get(self.table, "RUN", "2026-08-11")
+        self.assertEqual(run["signal_date"], "2026-08-07")
+        self.assertEqual(fallback[name]["weights"]["A"], .25)
+
+    def test_fresh_completed_bar_fallback_can_exit_rsi(self):
+        name = "rsi2_lt10_r200"
+        self.assertEqual(self.decide_rsi("2026-08-10", 19.30)[name]["weights"]["A"], .25)
+        with patch.object(self.broker, "latest_trades", return_value={}):
+            fallback = self.decide_rsi("2026-08-11", 19.30)
+        self.assertEqual(fallback[name]["weights"]["A"], 0)
+
+    def test_late_bar_fallback_keeps_every_book_decided_on_newer_prices(self):
+        first = self.decide_rsi("2026-08-10", 5)
+        self.assertEqual(first["tsmom_126"]["weights"]["A"], 0)
+        self.broker.bars["B"].pop(-2)
+        fallback = self.decide_rsi("2026-08-11", 5)
+        run = exp.get(self.table, "RUN", "2026-08-11")
+        self.assertEqual(run["signal_date"], "2026-08-07")
+        self.assertEqual(fallback, first)
+        self.assertEqual(run["held_from"], "2026-08-10")
+        for target in run["targets"]:
+            self.assertEqual(target["weight"], first[target["strategy"]]["weights"][target["symbol"]])
+            self.assertEqual(target["signal"], int(target["weight"] > 0))
+
+    def test_late_bar_after_a_missed_day_still_decides_on_the_newer_close(self):
+        first = self.decide_rsi("2026-08-07", 5)
+        self.assertEqual(first["tsmom_126"]["weights"]["A"], 0)
+        self.broker.bars["B"].pop(-2)
+        later = self.decide_rsi("2026-08-11", 5)
+        run = exp.get(self.table, "RUN", "2026-08-11")
+        self.assertEqual(run["signal_date"], "2026-08-07")
+        self.assertNotIn("held_from", run)
+        self.assertEqual(later["tsmom_126"]["weights"]["A"], .25)
