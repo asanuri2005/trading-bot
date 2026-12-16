@@ -11,44 +11,27 @@ import {
   YAxis,
 } from "recharts";
 
-// Seven categorical hues stepped for this dark surface (#161f2b) and validated
-// as a set: lightness band, chroma floor, colourblind separation, normal-vision
-// separation, and >=3:1 contrast all pass. Order is fixed — never cycle or
-// regenerate a hue for another book; give it a slot here instead. The next
-// validated hue, if one is ever needed, is #e66767.
-const SERIES_COLORS = [
-  "#3987e5", // blue
-  "#d95926", // orange
-  "#199e70", // aqua
-  "#c98500", // yellow
-  "#d55181", // magenta
-  "#008300", // green
-  "#9085e9", // violet
-  "#d9e0ea", // dashed buy-and-hold reference (neutral, not a series hue)
-];
-
-// Colour follows the book, never its position in the list: the reporter sorts
-// strategies alphabetically, so a book added mid-alphabet would otherwise
-// repaint every book after it and silently invalidate every past screenshot.
-const BOOK_SLOT = {
-  tsmom_126: 0,
-  rsi2_lt10_r200: 1,
-  ml_logreg: 2,
-  xsmom_126_top5_keep10: 3,
-  breadth_all_sma200_gt50: 4,
-  ens_2of3: 5,
-  ml_gbt: 6,
-  buy_and_hold: 7,
+// Keys stay fixed across rankings, holdings, targets and chart tooltips.
+// Keep the neutral dash exclusive to the benchmark.
+const MARKS = {
+  tsmom_126: { color: "#6db1f5", path: "M-4 -4h8v8h-8Z" },
+  rsi2_lt10_r200: { color: "#f67f34", path: "M0 -5 5 4H-5Z" },
+  ml_logreg: { color: "#56f2c9", path: "M0 -5a5 5 0 1 0 0 10a5 5 0 1 0 0 -10" },
+  xsmom_126_top5_keep10: { color: "#fbd176", path: "M-5 -4H5L0 5Z" },
+  breadth_all_sma200_gt50: { color: "#f83e72", path: "M-5 -2H-2V-5H2V-2H5V2H2V5H-2V2H-5Z" },
+  ens_2of3: { color: "#d090b6", path: "M-5 -2.5 0 -5 5 -2.5 5 2.5 0 5 -5 2.5Z" },
+  ml_gbt: { color: "#9676ff", path: "M0 -6 6 0 0 6 -6 0Z" },
 };
+const STRATEGY_MARKS = Object.values(MARKS);
+const REFERENCE = { color: "#e2e5f1", path: "M-7 -1.3h5v2.6h-5ZM1 -1.3H6v2.6H1Z" };
 
-// An unregistered book still gets a stable colour rather than a shifting one.
-// Two could collide; the fix is to give it a slot above, not to cycle by index.
-function colorFor(name) {
-  const slot = BOOK_SLOT[name];
-  if (slot !== undefined) return SERIES_COLORS[slot];
+function markFor(name) {
+  if (name === "buy_and_hold") return REFERENCE;
+  if (Object.hasOwn(MARKS, name)) return MARKS[name];
+  // Unknown books may collide, but still keep their mark across refreshes.
   let h = 0;
-  for (let i = 0; i < String(name).length; i++) h = (h * 31 + name.charCodeAt(i)) | 0;
-  return SERIES_COLORS[Math.abs(h) % SERIES_COLORS.length];
+  for (const char of String(name)) h = (h * 31 + char.charCodeAt(0)) | 0;
+  return STRATEGY_MARKS[Math.abs(h) % STRATEGY_MARKS.length];
 }
 
 const usd = (v, signed = false) => {
@@ -100,33 +83,34 @@ function RaceChart({ books, metric }) {
   return (
     <ResponsiveContainer width="100%" height="100%">
       <LineChart data={rows} margin={{ top: 8, right: 8, left: 4, bottom: 0 }}>
-        <CartesianGrid stroke="#222d3c" strokeDasharray="3 6" vertical={false} />
+        <CartesianGrid stroke="var(--line)" strokeDasharray="3 6" vertical={false} />
         <XAxis
           dataKey="date"
-          tick={{ fill: "#8b98a9", fontSize: 11, fontFamily: "IBM Plex Mono" }}
+          tick={{ fill: "var(--muted)", fontSize: 12 }}
           tickLine={false}
-          axisLine={{ stroke: "#263344" }}
+          axisLine={{ stroke: "var(--line)" }}
           minTickGap={48}
         />
         <YAxis
           tickFormatter={(v) => fmt(v)}
-          tick={{ fill: "#8b98a9", fontSize: 11, fontFamily: "IBM Plex Mono" }}
+          tick={{ fill: "var(--muted)", fontSize: 12 }}
           tickLine={false}
           axisLine={false}
           width={72}
         />
         <Tooltip
+          isAnimationActive={false}
+          itemStyle={{ color: "var(--text)" }}
           contentStyle={{
-            background: "#121a25",
-            border: "1px solid #263344",
-            borderRadius: 6,
-            fontFamily: "IBM Plex Mono",
+            background: "var(--panel-2)",
+            border: "1px solid var(--line)",
+            borderRadius: 10,
             fontSize: 12,
           }}
-          labelStyle={{ color: "#8b98a9" }}
+          labelStyle={{ color: "var(--muted)" }}
           formatter={(value, name) => [
             fmt(value, true),
-            books.find((b) => b.name === name)?.display || name,
+            <><Dot name={name} />{books.find((b) => b.name === name)?.display || name}</>,
           ]}
         />
         {books.map((book, i) => (
@@ -134,7 +118,7 @@ function RaceChart({ books, metric }) {
             key={book.name}
             type="linear"
             dataKey={book.name}
-            stroke={colorFor(book.name)}
+            stroke={markFor(book.name).color}
             strokeWidth={2}
             strokeDasharray={book.name === "buy_and_hold" ? "7 4" : undefined}
             dot={false}
@@ -243,8 +227,10 @@ export function ChartMetric({ metric, onChange }) {
 }
 
 function Dot({ name }) {
-  return <span className={name === "buy_and_hold" ? "dot reference" : "dot"}
-    style={{ "--color": colorFor(name) }} aria-hidden="true" />;
+  const { color, path } = markFor(name);
+  return <svg className="dot" viewBox="-7 -7 14 14" aria-hidden="true">
+    <path fill={color} d={path} />
+  </svg>;
 }
 
 function Comparison({ books, start, budget, display }) {

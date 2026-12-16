@@ -138,6 +138,21 @@ test("keyboard controls expose chart metric, disclosure and quick navigation", (
   assert.equal(focused, true);
 });
 
+test("book colors and shapes are distinct and stay put when rankings change", () => {
+  const marks = strategies => {
+    const html = render({ ...sample, strategies }, { sample: true });
+    const keys = html.matchAll(/class="book-title">.*?fill="([^"]+)" d="([^"]+)".*?<\/svg>([^<]+)/g);
+    return new Map(Array.from(keys, ([, color, path, name]) => [name, { color, path }]));
+  };
+  const original = marks(sample.strategies);
+  assert.equal(original.size, 8);
+  for (const key of ["color", "path"]) {
+    assert.equal(new Set(Array.from(original.values(), mark => mark[key])).size, 8);
+  }
+  const reversed = sample.strategies.map(book => ({ ...book, cum_ret: -book.cum_ret }));
+  assert.deepEqual(marks(reversed), original);
+});
+
 test("fetch errors, stale orders, dry-run and skipped execution are visible together", () => {
   const html = render({ ...sample, stale_publication: true, orders_refreshed: false,
     missing_inputs: ["SIM01"], execution: { dry_run: true, status: "skipped", reason: "open orders" } },
