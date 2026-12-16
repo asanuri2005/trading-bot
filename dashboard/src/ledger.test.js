@@ -162,9 +162,16 @@ test("the first render compares the active leader with the reference", () => {
   const text = summary(sample.strategies);
   assert.match(text, /Day 20.*Oct 28, 2026/);
   assert.match(text, /ML LogReg.*\+5\.19%.*3\.86 pp ahead of buy &amp; hold \(\+1\.33%\)/);
+  assert.match(render(sample), /ML LogReg ahead of ML Trees \(GBT\) by 0\.83 pp/);
   const ahead = sample.strategies.map(b => b.name === "buy_and_hold" ? { ...b, cum_ret: .1 } : b);
   assert.match(summary(ahead), /ML LogReg.*4\.81 pp behind buy &amp; hold \(\+10\.00%\)/);
   assert.match(summary(ahead.filter(b => b.name !== "buy_and_hold")), /— vs\. buy &amp; hold \(—\)/);
+});
+
+test("the summary is in the main landmark and the skyline is decorative", () => {
+  const html = render(sample, { sample: true });
+  assert.match(html, /<main>.*aria-label="Daily summary".*class="sky" aria-hidden="true".*<canvas/);
+  assert.match(html, /<\/canvas>.*<h2>ML LogReg.*Published.*<\/main>/);
 });
 
 test("the headline handles tied strategies, unavailable returns and short histories", () => {

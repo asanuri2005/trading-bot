@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from "react";
+import { Skyline } from "./Skyline";
 import { byReturn, identicalBooks, leaderGap, percentagePoints, bookStats,
   readSnapshot, defaultView, filterTargets, pageOf, freshness } from "./metrics";
 import {
@@ -240,6 +241,7 @@ function Comparison({ books, start, budget, display }) {
   const twins = identicalBooks(books);
   const benchmark = books.find(b => b.name === "buy_and_hold");
   const { leaders, gap } = leaderGap(books, twins);
+  const runnerUp = books.find(b => Number.isFinite(b.cum_ret) && !leaders.includes(b));
   return <section className="panel" id="comparison">
     <div className="head">
       <h2>Simulated books</h2>
@@ -250,7 +252,8 @@ function Comparison({ books, start, budget, display }) {
       <RaceChart books={books} metric={metric} />
     </div>
     <div className="lead">
-      {gap != null && gap > 0 && <span>{leaders.map(b => display(b.name)).join(" & ")} ahead by {percentagePoints(gap)}</span>}
+      {gap != null && gap > 0 && <span>{leaders.map(b => display(b.name)).join(" & ")} ahead
+        of {display(runnerUp.name)} by {percentagePoints(gap)}</span>}
       {benchmark && <span><Dot name="buy_and_hold" />Dashed line · Buy &amp; hold</span>}
     </div>
     <div className="book-row labels">
@@ -461,14 +464,21 @@ function Navigation() {
   const [active, setActive] = useState("comparison");
   useEffect(() => {
     const header = document.querySelector(".mast");
+    const snapshot = document.querySelector(".snapshot");
     const sections = SECTIONS.map(([id]) => document.getElementById(id));
     const root = document.documentElement;
-    let frame;
+    let frame, lastProgress;
     function update() {
       frame = null;
       const top = Math.max(0, header.getBoundingClientRect().bottom) + 24;
+      const progress = Math.min(1, Math.max(0, window.scrollY / snapshot.offsetHeight));
       const current = sections.filter(section => section.getBoundingClientRect().top <= top).at(-1);
       const bottom = window.scrollY > 0 && window.scrollY + window.innerHeight >= root.scrollHeight - 2;
+      header.classList.toggle("scrolled", window.scrollY > 12);
+      if (progress !== lastProgress) {
+        snapshot.style.setProperty("--progress", progress);
+        lastProgress = progress;
+      }
       setActive(bottom ? "targets" : current?.id || "comparison");
     }
     function schedule() {
@@ -477,6 +487,7 @@ function Navigation() {
     // Disclosures, filters and refreshes can move a section without scrolling.
     const observer = new ResizeObserver(schedule);
     observer.observe(document.querySelector("main"));
+    observer.observe(snapshot);
     window.addEventListener("scroll", schedule, { passive: true });
     window.addEventListener("resize", schedule);
     update();
@@ -494,7 +505,7 @@ function Navigation() {
 }
 
 function Masthead({ sample, ready }) {
-  return <header className="mast">
+  return <header className={ready ? "mast over-sky" : "mast"}>
     <div className="wrap">
       <h1><Wordmark /></h1>
       {ready && <Navigation />}
@@ -546,7 +557,7 @@ function Snapshot({ books, data }) {
     detail = "The first results appear after market close.";
   } else if (days === 1) {
     title = "First close";
-    detail = "Rankings start after the next close.";
+    detail = "The chart starts after the next close.";
   } else if (leader) {
     const tied = ranked.filter(b => Math.abs(b.cum_ret - leader.cum_ret) < 1e-10);
     title = tied.length > 2 ? tied.length + " strategies tied" : tied.map(b => b.display || b.name).join(" & ");
@@ -555,7 +566,8 @@ function Snapshot({ books, data }) {
   }
 
   return <section className="snapshot" aria-label="Daily summary">
-    <div className="intro">
+    <Skyline />
+    <div className="wrap"><div className="intro">
       <div className="stamp"><b>Paper trading</b>{waiting ? "Pre-launch" : "Day " + (days || "—") + " / " + stamp}</div>
       <h2 className={title.length > 12 ? "long" : undefined}>
         {title}{leader && <strong>{pct(leader.cum_ret, true)}</strong>}
@@ -567,7 +579,7 @@ function Snapshot({ books, data }) {
         </svg>
         Published {age && age + " · "}{published === "—" ? "—" : published + " ET"}
       </div>
-    </div>
+    </div></div>
   </section>;
 }
 
@@ -582,16 +594,18 @@ export function Ledger({ data, sample = false, error = false, fetched }) {
   const received = timeET(fetched ? new Date(fetched).toISOString() : null);
   return <div id="top">
     <Masthead ready sample={sample} />
-    <main className="wrap">
+    <main>
       <Snapshot books={books} data={data} />
-      <Notices data={data} sample={sample} error={error} />
-      <Comparison books={books} display={display} start={common.start} budget={data.book_budget} />
-      <div className="timing">{[["Latest input", data.latest_input_at], ["Cutoff", data.cutoff],
-        [data.held_from ? "Hold recorded" : "Decision", data.decision_at], ["Earliest fill", data.earliest_fill]].map(([title, time]) =>
-        <div key={title}><span>{title} · ET</span><strong>{timeET(time)}</strong></div>)}</div>
-      <Exposure key={"exposure" + data.as_of} data={data} display={display} />
-      <Orders trades={data.trades} refreshed={data.orders_refreshed_at} />
-      <Targets key={"targets" + data.as_of} data={data} books={books} display={display} />
+      <div className="wrap">
+        <Notices data={data} sample={sample} error={error} />
+        <Comparison books={books} display={display} start={common.start} budget={data.book_budget} />
+        <div className="timing">{[["Latest input", data.latest_input_at], ["Cutoff", data.cutoff],
+          [data.held_from ? "Hold recorded" : "Decision", data.decision_at], ["Earliest fill", data.earliest_fill]].map(([title, time]) =>
+          <div key={title}><span>{title} · ET</span><strong>{timeET(time)}</strong></div>)}</div>
+        <Exposure key={"exposure" + data.as_of} data={data} display={display} />
+        <Orders trades={data.trades} refreshed={data.orders_refreshed_at} />
+        <Targets key={"targets" + data.as_of} data={data} books={books} display={display} />
+      </div>
     </main>
     <footer className="wrap">
       <Wordmark />
