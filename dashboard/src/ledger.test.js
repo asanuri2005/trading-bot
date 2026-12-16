@@ -138,6 +138,23 @@ test("keyboard controls expose chart metric, disclosure and quick navigation", (
   assert.equal(focused, true);
 });
 
+test("the masthead identifies paper trading and snapshot age uses publication time", () => {
+  const fetched = Date.now();
+  const generated_at = new Date(fetched - 50 * 3600000).toISOString();
+  const html = render({ ...sample, generated_at }, { fetched });
+  assert.match(html, /Paper trading/);
+  assert.doesNotMatch(html, /Sample data|Fictional prices/);
+  assert.match(html, /Published 2 days ago/);
+  assert.match(html, /Fetched .* ET/);
+  assert.match(html, /href="#comparison" aria-current="location"/);
+  for (const id of ["comparison", "account", "orders", "targets"]) {
+    assert.ok(html.includes('href="#' + id + '"') && html.includes('id="' + id + '"'));
+  }
+  const missing = render({ strategies: [] }, { fetched });
+  assert.match(missing, /Published —/);
+  assert.doesNotMatch(missing, / ago|NaN|Invalid Date/);
+});
+
 test("book colors and shapes are distinct and stay put when rankings change", () => {
   const marks = strategies => {
     const html = render({ ...sample, strategies }, { sample: true });

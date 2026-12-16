@@ -240,10 +240,10 @@ function Comparison({ books, start, budget, display }) {
   const { leaders, gap } = leaderGap(books, twins);
   return <section className="panel" id="comparison">
     <div className="head">
-      <div><h2>Simulated books</h2>
-        <p>{usd(budget)} starting equity per book · Since {start || "—"}</p></div>
+      <h2>Simulated books</h2>
       <ChartMetric metric={metric} onChange={setMetric} />
     </div>
+    <p>{usd(budget)} starting equity per book · <span className="since">Since {start || "—"}</span></p>
     <div className="chart" aria-label={metric === "ret" ? "Cumulative return" : "Cumulative profit and loss"}>
       <RaceChart books={books} metric={metric} />
     </div>
@@ -443,44 +443,126 @@ function Notices({ data, sample, error }) {
   </div>;
 }
 
+const SECTIONS = [
+  ["comparison", "Comparison"], ["account", "Exposure"], ["orders", "Orders"], ["targets", "Targets"],
+];
+
+function Wordmark() {
+  return <a className="wordmark" href="#top">
+    <svg width="36" height="32" viewBox="0 0 36 32" fill="currentColor" aria-hidden="true">
+      <path d="M1 17a17 17 0 0 1 34 0zM0 19h36v3H0zm4 5h28v2.5H4zm5 5h18v2H9z" />
+    </svg>Paper Ledger
+  </a>;
+}
+
+function Navigation() {
+  const [active, setActive] = useState("comparison");
+  useEffect(() => {
+    const header = document.querySelector(".mast");
+    const sections = SECTIONS.map(([id]) => document.getElementById(id));
+    const root = document.documentElement;
+    let frame;
+    function update() {
+      frame = null;
+      const top = Math.max(0, header.getBoundingClientRect().bottom) + 24;
+      const current = sections.filter(section => section.getBoundingClientRect().top <= top).at(-1);
+      const bottom = window.scrollY > 0 && window.scrollY + window.innerHeight >= root.scrollHeight - 2;
+      setActive(bottom ? "targets" : current?.id || "comparison");
+    }
+    function schedule() {
+      frame ??= requestAnimationFrame(update);
+    }
+    // Disclosures, filters and refreshes can move a section without scrolling.
+    const observer = new ResizeObserver(schedule);
+    observer.observe(document.querySelector("main"));
+    window.addEventListener("scroll", schedule, { passive: true });
+    window.addEventListener("resize", schedule);
+    update();
+    return () => {
+      observer.disconnect();
+      window.removeEventListener("scroll", schedule);
+      window.removeEventListener("resize", schedule);
+      cancelAnimationFrame(frame);
+    };
+  }, []);
+  return <nav aria-label="Ledger sections">
+    {SECTIONS.map(([id, title]) => <a key={id} href={"#" + id}
+      aria-current={id === active ? "location" : undefined}>{title}</a>)}
+  </nav>;
+}
+
+function Masthead({ sample, ready }) {
+  return <header className="mast">
+    <div className="wrap">
+      <h1><Wordmark /></h1>
+      {ready && <Navigation />}
+      <span className="badge">
+        <svg width="17" height="17" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="1.6" fill="none" aria-hidden="true">
+          <path d="m12 3 10 5-10 5L2 8zM2 12l10 5 10-5M2 16l10 5 10-5" />
+        </svg>{sample ? "Sample data" : "Paper trading"}
+      </span>
+    </div>
+  </header>;
+}
+
+// Use the publication timestamp even after a successful re-fetch of old data.
+function publicationAge(stamp) {
+  const minutes = Math.floor((Date.now() - Date.parse(stamp)) / 60000);
+  if (!Number.isFinite(minutes) || minutes < 0) return null;
+  if (!minutes) return "less than a minute ago";
+  const [count, unit] = minutes >= 1440 ? [Math.floor(minutes / 1440), "day"]
+    : minutes >= 60 ? [Math.floor(minutes / 60), "hour"] : [minutes, "minute"];
+  return count + " " + unit + (count === 1 ? "" : "s") + " ago";
+}
+
 export function Ledger({ data, sample = false, error = false, fetched }) {
   const legacy = !(data.schema_version >= 2);
   const raw = data.strategies || [];
   const common = legacy ? rebaseToCommonStart(raw) : { books: raw, start: data.start_date };
   const books = byReturn(common.books);
   const display = name => books.find(b => b.name === name)?.display || name || "Unknown";
-  return <main className="wrap">
-    <header className="head">
-      <div>
-        <div className="brand"><svg viewBox="0 0 32 32" fill="none" aria-hidden="true">
-          <rect x="1" y="1" width="30" height="30" rx="7" stroke="currentColor" />
-          <path d="M7 22V16M13 22V9M19 22V13M25 22V6" stroke="currentColor" strokeWidth="3" />
-        </svg><h1>Paper Ledger</h1>{sample && <span className="badge">Sample data</span>}</div>
-        <p>{legacy ? "Legacy comparison" : data.experiment_id} {sample && "· Fictional prices, allocations and fills"}</p>
+  const age = publicationAge(data.generated_at);
+  const experiment = legacy ? "Legacy comparison" : data.experiment_id || "—";
+  const published = timeET(data.generated_at);
+  const received = timeET(fetched ? new Date(fetched).toISOString() : null);
+  return <div id="top">
+    <Masthead ready sample={sample} />
+    <main className="wrap">
+      <div className="head snapshot">
+        <div>
+          <div className="stamp"><b>Paper trading</b> Snapshot {data.as_of || "—"}</div>
+          <p>{experiment}{sample && " · Fictional prices, allocations and fills"}</p>
+        </div>
+        <div className="dates">
+          <strong>Published {age || (published === "—" ? "—" : published + " ET")}</strong>
+          <p>{age && published + " ET · "}Fetched {received} ET</p>
+        </div>
       </div>
-      <div className="dates">
-        <strong>Snapshot {data.as_of || "—"}</strong>
-        <p>Published {timeET(data.generated_at)} ET · Fetched {timeET(fetched ? new Date(fetched).toISOString() : null)} ET</p>
-      </div>
-    </header>
-    <nav><a href="#comparison">Comparison</a><a href="#account">Exposure</a>
-      <a href="#orders">Orders</a><a href="#targets">Targets</a></nav>
-    <Notices data={data} sample={sample} error={error} />
-    <Comparison books={books} display={display} start={common.start} budget={data.book_budget} />
-    <div className="timing">{[["Latest input", data.latest_input_at], ["Cutoff", data.cutoff],
-      [data.held_from ? "Hold recorded" : "Decision", data.decision_at], ["Earliest fill", data.earliest_fill]].map(([title, time]) =>
-      <div key={title}><span>{title} · ET</span><strong>{timeET(time)}</strong></div>)}</div>
-    <Exposure key={"exposure" + data.as_of} data={data} display={display} />
-    <Orders trades={data.trades} refreshed={data.orders_refreshed_at} />
-    <Targets key={"targets" + data.as_of} data={data} books={books} display={display} />
-    <footer>Simulated books use fractional units, adjusted closes and modeled costs. Seven active books contribute to one paper account.
-      Buy &amp; hold is a reference only. Broker orders use fractional shares where permitted. A dash indicates unavailable data.</footer>
-  </main>;
+      <Notices data={data} sample={sample} error={error} />
+      <Comparison books={books} display={display} start={common.start} budget={data.book_budget} />
+      <div className="timing">{[["Latest input", data.latest_input_at], ["Cutoff", data.cutoff],
+        [data.held_from ? "Hold recorded" : "Decision", data.decision_at], ["Earliest fill", data.earliest_fill]].map(([title, time]) =>
+        <div key={title}><span>{title} · ET</span><strong>{timeET(time)}</strong></div>)}</div>
+      <Exposure key={"exposure" + data.as_of} data={data} display={display} />
+      <Orders trades={data.trades} refreshed={data.orders_refreshed_at} />
+      <Targets key={"targets" + data.as_of} data={data} books={books} display={display} />
+    </main>
+    <footer className="wrap">
+      <Wordmark />
+      <p>{experiment} · Snapshot {data.as_of || "—"}<br />
+        Published {published} ET<br />Fetched {received} ET</p>
+      <p>Simulated books use fractional units, adjusted closes and modeled costs. Seven active books contribute to one paper account.
+        Buy &amp; hold is a reference only. Broker orders use fractional shares where permitted. A dash indicates unavailable data.</p>
+    </footer>
+  </div>;
 }
 
 export default function App() {
   const state = useData();
-  return state.data ? <Ledger {...state} /> : <main className="wrap"><h1>Paper Ledger</h1>
-    <p role="status">{state.loading ? "Loading snapshot…" : "Refresh failed. No snapshot available. Retrying in one minute."}</p>
-  </main>;
+  return state.data ? <Ledger {...state} /> : <div id="top">
+    <Masthead />
+    <main className="wrap">
+      <p role="status">{state.loading ? "Loading snapshot…" : "Refresh failed. No snapshot available. Retrying in one minute."}</p>
+    </main>
+  </div>;
 }

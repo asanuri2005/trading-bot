@@ -1,6 +1,8 @@
 /* Blue Hour. The strategy marks and benchmark are keyed by name in App.jsx. */
 :root {
   color-scheme: dark;
+  --mast-height: 73px;
+  scroll-padding-top: calc(var(--mast-height) + 12px);
   --ink: #10172b;
   --panel-2: #1b2640;
   --line: #303a52;
@@ -19,26 +21,38 @@ body {
   margin: 0; background: var(--ink); color: var(--text);
   font: 15px/1.5 var(--sans); font-variant-numeric: tabular-nums;
 }
-.wrap { width: min(90%,1370px); margin: auto; padding: 30px 0 56px; }
+.wrap { width: min(90%,1370px); margin: auto; }
+main { padding-top: 28px; }
 h1,h2,h3,p { margin: 0; }
-h1 { font-size: 25px; letter-spacing: -.045em; }
-h2 { font-size: clamp(26px,2.5vw,32px); line-height: 1.16; letter-spacing: -.045em; }
+h2 { font-weight: 600; font-size: clamp(26px,2.5vw,32px); line-height: 1.16; letter-spacing: -.045em; }
 h3 { font-size: 14px; margin: 14px 0 8px; }
 p,footer,.lead,.pager { color: var(--muted); font-size: 14px; }
 p { margin-top: 4px; }
 strong, b { font-weight: 600; }
 p strong { color: var(--text); }
-.head,.brand,nav,.lead,.filters,.switch,.pager { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.head,nav,.lead,.filters,.pager,.stamp { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .head,.lead { justify-content: space-between; }
-.brand svg { width: 31px; color: #80bcff; }
+.mast { position: sticky; top: 0; z-index: 10; background: #10172bf5; backdrop-filter: blur(12px);
+  box-shadow: 0 1px var(--line); }
+.mast .wrap { min-height: var(--mast-height); display: flex; align-items: center; justify-content: space-between; }
+.wordmark,.badge { display: flex; align-items: center; gap: 9px; }
+.wordmark { font: 700 24px/1 Arial,sans-serif; letter-spacing: -.045em; text-decoration: none; color: inherit; }
+.wordmark svg { color: var(--peach); }
+.badge { border: 1px solid var(--muted); padding: 8px 16px; border-radius: 24px; font-size: 13px; font-weight: 600; }
+nav { gap: clamp(16px,2.6vw,44px); }
+nav a { position: relative; color: var(--text); padding: 10px 0; font-size: 14px; font-weight: 600; text-decoration: none; }
+nav a::after { content: ""; position: absolute; inset: auto 0 2px; height: 2px; background: currentColor; transform: scaleX(0); }
+nav a[aria-current]::after,nav a:hover::after,nav a:focus-visible::after { transform: scaleX(1); }
+.snapshot { margin-bottom: 24px; overflow-wrap: anywhere; }
+.stamp { font-weight: 600; }
+.stamp b { color: var(--ink); background: var(--peach); padding: 5px 9px; border-radius: 4px;
+  font: bold 12px/1.1 var(--mono); letter-spacing: .06em; text-transform: uppercase; }
 .dates { text-align: right; }
-.badge,.tag {
+.since { display: inline-block; }
+.tag {
   font: 12px/1.4 var(--mono); color: #91c4ff; background: #233853;
   border-radius: 5px; padding: 4px 8px;
 }
-nav { border-block: 1px solid var(--line); margin: 20px 0; gap: 0; }
-nav a { color: #bed0e5; padding: 12px 18px 12px 0; text-decoration: none; font-weight: 500; }
-nav a:hover { color: white; text-decoration: underline; }
 .notice { display: flex; align-items: baseline; gap: 8px 24px; margin-bottom: 12px; padding: 14px 18px;
   border-radius: 10px; background: var(--panel-2); font-size: 14px; }
 .notice h2 { display: flex; align-items: center; gap: 8px; flex: 0 0 146px;
@@ -57,8 +71,9 @@ nav a:hover { color: white; text-decoration: underline; }
 .tag.filled { background: #1d3933; color: #7bdbad; }
 .tag.unchanged { color: var(--muted); background: var(--line); }
 .tag { justify-self: end; text-transform: capitalize; }
-.panel { padding: 38px 0 12px; margin-bottom: 22px; scroll-margin-top: 10px; }
+.panel { padding: 38px 0 12px; margin-bottom: 22px; }
 #comparison { padding-top: 10px; }
+#comparison h2 { font-size: 26px; }
 button,input,select { color: var(--text); background: var(--panel-2); font: inherit; font-size: 14px;
   border: 1px solid #61718e; padding: 10px 16px; border-radius: 24px; min-height: 42px; max-width: 100%; }
 input { width: 160px; }
@@ -74,6 +89,9 @@ button:disabled { color: var(--muted); border-color: var(--line); background: tr
   button:enabled:hover,select:hover,input:hover { border-color: var(--peach); }
 }
 .chart { height: 280px; margin: 20px 0 0 -10px; }
+.chart:has(> .empty) { height: auto; margin: 20px 0; }
+.chart .empty { border-block: 1px solid var(--line); padding: 20px 0; }
+.chart .empty strong { margin-bottom: 4px; }
 .lead { margin: 0 0 10px; }
 .empty { padding: 24px 0; color: var(--muted); }
 .empty strong { display: block; color: var(--text); }
@@ -117,8 +135,13 @@ td { border-top: 1px solid var(--line); font: 14px var(--mono); padding-block: 1
 td:nth-child(2) { font-family: var(--sans); }
 td:nth-child(n+3),th:nth-child(n+3) { text-align: right; }
 td:last-child,th:last-child { padding-right: 2px; }
-footer { padding: 0 4px; }
+footer { border-top: 1px solid var(--line); padding: 44px 0 54px; display: grid;
+  grid-template-columns: auto 1fr 1fr; gap: 30px; overflow-wrap: anywhere; }
+footer .wordmark { color: var(--peach); align-self: start; justify-self: start; }
 @media (prefers-reduced-motion: no-preference) {
+  /* A fast Tab sequence must never outrun the focused control. */
+  :root:not(:has(:focus-visible)) { scroll-behavior: smooth; }
+  nav a::after { transition: transform .22s ease; }
   summary,tbody tr,button,input,select { transition: background-color .18s, border-color .18s, color .18s; }
   summary > :first-child::before { transition: transform .2s; }
   @supports (interpolate-size: allow-keywords) and (transition-behavior: allow-discrete) {
@@ -134,6 +157,9 @@ footer { padding: 0 4px; }
   }
 }
 @media(max-width: 940px) {
+  .wordmark { font-size: 21px; }
+  nav a { font-size: 13px; }
+  footer { grid-template-columns: 1fr; gap: 14px; }
   .exposure .exposure-row { grid-template-columns: repeat(5,minmax(0,1fr)); text-align: left; }
   .exposure-row.labels { display: none; }
   .exposure:first-of-type { margin-top: 15px; }
@@ -147,18 +173,32 @@ footer { padding: 0 4px; }
   .book[open] [data-label]:nth-child(4) { text-align: left; }
   .timing { grid-template-columns: 1fr 1fr; }
 }
-@media(max-width: 650px) {
-  .wrap { width: 91%; padding-block: 16px 35px; }
-  h1 { font-size: 23px; }
-  .head { align-items: flex-start; }
+@media(max-width: 800px) {
+  :root { --mast-height: 96px; }
+  .mast .wrap { display: grid; grid-template-columns: 1fr auto; min-height: 56px; }
+  .mast h1 { display: flex; min-height: 56px; }
+  .mast .wordmark { font-size: 20px; gap: 6px; }
+  .mast .wordmark svg { width: 26px; }
+  .badge { font-size: 12px; padding: 6px 10px; gap: 5px; }
+  nav { grid-row: 2; grid-column: 1/-1; justify-content: space-between; gap: 0; }
+  nav a::after { bottom: 3px; }
   .dates { text-align: left; }
+}
+@media(max-width: 650px) {
+  .wrap { width: 91%; }
+  main { padding-top: 20px; }
+  .snapshot { font-size: 14px; margin-bottom: 16px; }
+  .snapshot p { font-size: 13px; }
+  .stamp b { font-size: 11px; }
+  .dates p { font-size: 12px; }
+  #comparison h2 { font-size: 22px; }
+  #comparison .head { align-items: center; }
+  .head { align-items: flex-start; }
   .panel { padding-block: 16px 10px; }
   .panel p { font-size: 13px; }
   .notice { flex-direction: column; align-items: stretch; padding: 14px; font-size: 13px; }
   .notice h2 { flex-basis: auto; }
   .switch button { padding-inline: 10px; }
-  nav { justify-content: space-between; margin: 14px 0; }
-  nav a { font-size: 14px; padding: 13px 2px; }
   .chart { height: 215px; margin-left: -19px; }
   .lead { font-size: 12px; gap: 4px; }
   .book-row { grid-template-columns: minmax(0,1fr) 19% 21%; gap: 5px; font-size: 12px; padding-inline: 1px; }
@@ -184,4 +224,16 @@ footer { padding: 0 4px; }
   .timing strong { font-size: 12px; }
   .pager { gap: 6px; font-size: 12px; }
   .pager button { padding: 9px 8px; font-size: 13px; }
+}
+@media(max-width: 360px) {
+  #comparison h2 { font-size: 19px; }
+  .switch button { padding-inline: 8px; font-size: 12px; }
+  .mast .wordmark { font-size: 18px; }
+  .badge { padding-inline: 8px; }
+  .badge svg { display: none; }
+  nav a { font-size: 12px; }
+}
+@media(max-height: 440px) {
+  :root { scroll-padding-top: 12px; }
+  .mast { position: static; }
 }
