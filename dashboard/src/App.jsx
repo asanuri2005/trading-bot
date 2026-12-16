@@ -95,10 +95,7 @@ function RaceChart({ books, metric, dates }) {
 
   return <div className="chart" ref={area}
     aria-label={metric === "ret" ? "Cumulative return" : "Cumulative profit and loss"}>
-    {dates.length < 2 ? <div className="empty">
-      <strong>Not enough history to chart yet</strong>
-      The reporter adds one point per market day. Check back after the next market close.
-    </div> : plot.empty ? <div className="empty">No values available for this metric.</div> : <>
+    {plot.empty ? <div className="empty">No values available for this metric.</div> : <>
       <svg viewBox={`0 -12 ${width} ${height + 50}`} tabIndex={0} role="slider"
         aria-label="Inspect trading day" aria-valuemin={1} aria-valuemax={dates.length}
         aria-valuenow={index < 0 ? dates.length : index + 1} aria-valuetext={dates[index] || dates[last]}
@@ -234,42 +231,54 @@ function Dot({ name }) {
   </svg>;
 }
 
-function Comparison({ books, start, budget, display }) {
-  const [metric, setMetric] = useState("ret");
-  const dates = useMemo(() => tradingDates(books), [books]);
-  const twins = identicalBooks(books);
-  const benchmark = books.find(b => b.name === "buy_and_hold");
-  const { leaders, gap } = leaderGap(books, twins);
-  const runnerUp = books.find(b => Number.isFinite(b.cum_ret) && !leaders.includes(b));
-  return <section className="panel" id="comparison">
-    <div className="head">
-      <h2>Simulated books</h2>
-      <ChartMetric metric={metric} onChange={setMetric} />
-    </div>
-    <p>{usd(budget)} starting equity per book · <span className="since">Since {start || "—"}</span></p>
-    <RaceChart books={books} metric={metric} dates={dates} />
-    <div className="lead">
-      {gap != null && gap > 0 && <span>{leaders.map(b => display(b.name)).join(" & ")} ahead
-        of {display(runnerUp.name)} by {percentagePoints(gap)}</span>}
-      {benchmark && <span><Dot name="buy_and_hold" />Dashed line · Buy &amp; hold</span>}
-    </div>
+function Opening({ books, firstClose, display }) {
+  const amount = b => firstClose ? b.costs : b.initial_budget;
+  const values = books.map(amount).filter(Number.isFinite);
+  const max = Math.max(0, ...values);
+  return <div className="opening">
+    {books.map(b => {
+      const value = amount(b);
+      const bar = Number.isFinite(value) && max > 0 ? Math.max(0, value / max) : null;
+      return <div key={b.name}>
+        <span><Dot name={b.name} />{display(b.name)}</span>
+        <i aria-hidden="true">{bar !== null && <i style={{ width: bar * 100 + "%",
+          "--mark": markFor(b.name).color }} className={b.name === "buy_and_hold" ? "dashed" : undefined} />}</i>
+        <strong>{usd(value)}</strong>
+      </div>;
+    })}
+    <p>The reporter adds one point per market day. The chart opens after two closes.</p>
+  </div>;
+}
+
+function Standings({ books, benchmark, display, twins, ranked }) {
+  const active = books.filter(b => b !== benchmark && Number.isFinite(b.cum_ret));
+  return <div className="standings">
     <div className="book-row labels">
-      <span>Book / holdings</span><span>Daily</span><span title="Cumulative return">Total</span><span>Cash</span>
-      <span>Drawdown</span><span>vs. benchmark</span>
+      <h2>{ranked ? "Standings" : "Books"}</h2><span title="Cumulative return">Total</span><span>P&amp;L</span>
     </div>
     {books.map(b => {
       const { cash, drawdown, gap } = bookStats(b, benchmark);
       const positions = Object.entries(b.positions || {});
-      return <details key={b.name} className="book">
+      const rank = active.findIndex(other => Math.abs(other.cum_ret - b.cum_ret) < 1e-10) + 1;
+      return <details key={b.name} className="book" data-reference={b === benchmark}>
         <summary className="book-row">
-          <span className="book-title"><Dot name={b.name} />{display(b.name)}</span>
-          <span className={tone(b.day_ret)}>{pct(b.day_ret, true)}</span>
+          <span className="who">
+            {ranked && <small>{b === benchmark ? null : Number.isFinite(b.cum_ret) ? rank : "—"}</small>}
+            <span className="book-title"><Dot name={b.name} />{display(b.name)}</span>
+          </span>
           <strong className={tone(b.cum_ret)}>{pct(b.cum_ret, true)}</strong>
-          <span data-label="Cash">{pct(cash)}</span>
-          <span data-label="Drawdown">{pct(drawdown)}</span>
-          <span data-label="vs. benchmark">{percentagePoints(gap)}</span>
+          <span>{usd(b.cum_pnl, true)}</span>
+          <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true">
+            <path d="M3 6l5 5 5-5" fill="none" stroke="currentColor" strokeWidth="1.6" />
+          </svg>
         </summary>
         <div className="expanded">
+          <dl>
+            <div><dt>Daily</dt><dd className={tone(b.day_ret)}>{pct(b.day_ret, true)}</dd></div>
+            <div><dt>Cash</dt><dd>{pct(cash)}</dd></div>
+            <div><dt>Drawdown</dt><dd>{pct(drawdown)}</dd></div>
+            <div><dt>vs. benchmark</dt><dd>{percentagePoints(gap)}</dd></div>
+          </dl>
           <p>Equity {usd(b.equity)} · Cash {usd(b.cash)} · Invested {usd(b.capital)} · P&amp;L {usd(b.cum_pnl, true)} · Daily costs {usd(b.costs)}</p>
           {twins[b.name] && <p>Matching current holdings and published return history with {twins[b.name].map(display).join(", ")}.</p>}
           <h3>Simulated units</h3>
@@ -280,6 +289,35 @@ function Comparison({ books, start, budget, display }) {
       </details>;
     })}
     {!books.length && <p>No simulated books available.</p>}
+  </div>;
+}
+
+function Comparison({ books, start, budget, display }) {
+  const [metric, setMetric] = useState("ret");
+  const dates = useMemo(() => tradingDates(books), [books]);
+  const ranked = dates.length > 1, firstClose = dates.length === 1;
+  const twins = identicalBooks(books);
+  const benchmark = books.find(b => b.name === "buy_and_hold");
+  const { leaders, gap } = leaderGap(books, twins);
+  const runnerUp = books.find(b => Number.isFinite(b.cum_ret) && !leaders.includes(b));
+  return <section className="panel" id="comparison" aria-label="Simulated books">
+    <div className="race">
+      <div className="graph">
+        <div className="head">
+          <h2>{ranked ? "Strategy race" : firstClose ? "Opening costs" : "Starting equity"}</h2>
+          {ranked && <ChartMetric metric={metric} onChange={setMetric} />}
+        </div>
+        <p>{usd(budget)} starting equity per book · <span className="since">Since {start || "—"}</span></p>
+        {ranked ? <RaceChart books={books} metric={metric} dates={dates} />
+          : <Opening books={books} firstClose={firstClose} display={display} />}
+      </div>
+      <Standings books={books} benchmark={benchmark} display={display} twins={twins} ranked={ranked} />
+    </div>
+    <div className="lead">
+      {benchmark && <span><Dot name="buy_and_hold" />Buy &amp; hold · Reference only</span>}
+      {gap != null && gap > 0 && <span>{leaders.map(b => display(b.name)).join(" & ")} ahead
+        of {display(runnerUp.name)} by {percentagePoints(gap)}</span>}
+    </div>
   </section>;
 }
 
