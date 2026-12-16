@@ -517,29 +517,73 @@ function publicationAge(stamp) {
   return count + " " + unit + (count === 1 ? "" : "s") + " ago";
 }
 
+function benchmarkComparison(leader, reference) {
+  const { gap } = bookStats(leader, reference);
+  if (gap == null) return "— vs.";
+  if (Math.abs(gap) < 1e-10) return "Tied with";
+  const margin = Math.abs(gap) < .00005 ? "<0.01 pp" : percentagePoints(Math.abs(gap));
+  return margin + (gap > 0 ? " ahead of" : " behind");
+}
+
+function Snapshot({ books, data }) {
+  const dates = new Set(books.flatMap(b => (b.series || []).map(point => point.date)).filter(Boolean));
+  const days = dates.size;
+  const date = data.as_of && new Date(data.as_of + "T12:00:00Z");
+  const stamp = date && Number.isFinite(date.getTime())
+    ? date.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric", timeZone: "UTC" }) : "—";
+  const age = publicationAge(data.generated_at);
+  const published = timeET(data.generated_at);
+
+  // Books already use the table's return ordering and legacy comparison period.
+  const reference = books.find(b => b.name === "buy_and_hold");
+  const ranked = books.filter(b => b !== reference && Number.isFinite(b.cum_ret));
+  const leader = days >= 2 ? ranked[0] : null;
+  const waiting = !days && !data.as_of;
+  let title = "No ranking";
+  let detail = "Strategy returns are unavailable.";
+  if (waiting) {
+    title = "Awaiting first close";
+    detail = "The first results appear after market close.";
+  } else if (days === 1) {
+    title = "First close";
+    detail = "Rankings start after the next close.";
+  } else if (leader) {
+    const tied = ranked.filter(b => Math.abs(b.cum_ret - leader.cum_ret) < 1e-10);
+    title = tied.length > 2 ? tied.length + " strategies tied" : tied.map(b => b.display || b.name).join(" & ");
+    detail = <><b>{tied.length > 1 ? "Co-leaders" : "Leader"}</b> · {benchmarkComparison(leader, reference)}
+      {" "}buy &amp; hold ({pct(reference?.cum_ret, true)})</>;
+  }
+
+  return <section className="snapshot" aria-label="Daily summary">
+    <div className="intro">
+      <div className="stamp"><b>Paper trading</b>{waiting ? "Pre-launch" : "Day " + (days || "—") + " / " + stamp}</div>
+      <h2 className={title.length > 12 ? "long" : undefined}>
+        {title}{leader && <strong>{pct(leader.cum_ret, true)}</strong>}
+      </h2>
+      <div className="comparison-note">{detail}</div>
+      <div className="dates">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+          <circle cx="12" cy="12" r="9" /><path d="M12 6v6l4 2" />
+        </svg>
+        Published {age && age + " · "}{published === "—" ? "—" : published + " ET"}
+      </div>
+    </div>
+  </section>;
+}
+
 export function Ledger({ data, sample = false, error = false, fetched }) {
   const legacy = !(data.schema_version >= 2);
   const raw = data.strategies || [];
   const common = legacy ? rebaseToCommonStart(raw) : { books: raw, start: data.start_date };
   const books = byReturn(common.books);
   const display = name => books.find(b => b.name === name)?.display || name || "Unknown";
-  const age = publicationAge(data.generated_at);
   const experiment = legacy ? "Legacy comparison" : data.experiment_id || "—";
   const published = timeET(data.generated_at);
   const received = timeET(fetched ? new Date(fetched).toISOString() : null);
   return <div id="top">
     <Masthead ready sample={sample} />
     <main className="wrap">
-      <div className="head snapshot">
-        <div>
-          <div className="stamp"><b>Paper trading</b> Snapshot {data.as_of || "—"}</div>
-          <p>{experiment}{sample && " · Fictional prices, allocations and fills"}</p>
-        </div>
-        <div className="dates">
-          <strong>Published {age || (published === "—" ? "—" : published + " ET")}</strong>
-          <p>{age && published + " ET · "}Fetched {received} ET</p>
-        </div>
-      </div>
+      <Snapshot books={books} data={data} />
       <Notices data={data} sample={sample} error={error} />
       <Comparison books={books} display={display} start={common.start} budget={data.book_budget} />
       <div className="timing">{[["Latest input", data.latest_input_at], ["Cutoff", data.cutoff],
@@ -551,8 +595,9 @@ export function Ledger({ data, sample = false, error = false, fetched }) {
     </main>
     <footer className="wrap">
       <Wordmark />
-      <p>{experiment} · Snapshot {data.as_of || "—"}<br />
-        Published {published} ET<br />Fetched {received} ET</p>
+      <p className="metadata">{experiment} · Snapshot {data.as_of || "—"}<br />
+        Published {published} ET<br />Fetched {received} ET
+        {sample && <><br />Fictional prices, allocations and fills</>}</p>
       <p>Simulated books use fractional units, adjusted closes and modeled costs. Seven active books contribute to one paper account.
         Buy &amp; hold is a reference only. Broker orders use fractional shares where permitted. A dash indicates unavailable data.</p>
     </footer>
