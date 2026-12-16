@@ -11,44 +11,27 @@ import {
   YAxis,
 } from "recharts";
 
-// Seven categorical hues stepped for this dark surface (#161f2b) and validated
-// as a set: lightness band, chroma floor, colourblind separation, normal-vision
-// separation, and >=3:1 contrast all pass. Order is fixed — never cycle or
-// regenerate a hue for another book; give it a slot here instead. The next
-// validated hue, if one is ever needed, is #e66767.
-const SERIES_COLORS = [
-  "#3987e5", // blue
-  "#d95926", // orange
-  "#199e70", // aqua
-  "#c98500", // yellow
-  "#d55181", // magenta
-  "#008300", // green
-  "#9085e9", // violet
-  "#d9e0ea", // dashed buy-and-hold reference (neutral, not a series hue)
-];
-
-// Colour follows the book, never its position in the list: the reporter sorts
-// strategies alphabetically, so a book added mid-alphabet would otherwise
-// repaint every book after it and silently invalidate every past screenshot.
-const BOOK_SLOT = {
-  tsmom_126: 0,
-  rsi2_lt10_r200: 1,
-  ml_logreg: 2,
-  xsmom_126_top5_keep10: 3,
-  breadth_all_sma200_gt50: 4,
-  ens_2of3: 5,
-  ml_gbt: 6,
-  buy_and_hold: 7,
+// Keys stay fixed across rankings, holdings, targets and chart tooltips.
+// Keep the neutral dash exclusive to the benchmark.
+const MARKS = {
+  tsmom_126: { color: "#6db1f5", path: "M-4 -4h8v8h-8Z" },
+  rsi2_lt10_r200: { color: "#f67f34", path: "M0 -5 5 4H-5Z" },
+  ml_logreg: { color: "#56f2c9", path: "M0 -5a5 5 0 1 0 0 10a5 5 0 1 0 0 -10" },
+  xsmom_126_top5_keep10: { color: "#fbd176", path: "M-5 -4H5L0 5Z" },
+  breadth_all_sma200_gt50: { color: "#f83e72", path: "M-5 -2H-2V-5H2V-2H5V2H2V5H-2V2H-5Z" },
+  ens_2of3: { color: "#d090b6", path: "M-5 -2.5 0 -5 5 -2.5 5 2.5 0 5 -5 2.5Z" },
+  ml_gbt: { color: "#9676ff", path: "M0 -6 6 0 0 6 -6 0Z" },
 };
+const STRATEGY_MARKS = Object.values(MARKS);
+const REFERENCE = { color: "#e2e5f1", path: "M-7 -1.3h5v2.6h-5ZM1 -1.3H6v2.6H1Z" };
 
-// An unregistered book still gets a stable colour rather than a shifting one.
-// Two could collide; the fix is to give it a slot above, not to cycle by index.
-function colorFor(name) {
-  const slot = BOOK_SLOT[name];
-  if (slot !== undefined) return SERIES_COLORS[slot];
+function markFor(name) {
+  if (name === "buy_and_hold") return REFERENCE;
+  if (Object.hasOwn(MARKS, name)) return MARKS[name];
+  // Unknown books may collide, but still keep their mark across refreshes.
   let h = 0;
-  for (let i = 0; i < String(name).length; i++) h = (h * 31 + name.charCodeAt(i)) | 0;
-  return SERIES_COLORS[Math.abs(h) % SERIES_COLORS.length];
+  for (const char of String(name)) h = (h * 31 + char.charCodeAt(0)) | 0;
+  return STRATEGY_MARKS[Math.abs(h) % STRATEGY_MARKS.length];
 }
 
 const usd = (v, signed = false) => {
@@ -73,6 +56,21 @@ const pct = (v, signed = false) => {
   if (Math.abs(n) < 0.005) n = 0;
   return `${n > 0 && signed ? "+" : ""}${n.toFixed(2)}%`;
 };
+
+export function ChartReadout({ active, label, payload, books, metric }) {
+  if (!active || !payload?.length) return null;
+  const fmt = metric === "usd" ? usd : pct;
+  return <div className="readout">
+    <strong>{label}</strong>
+    {books.map(({ name, display }) => {
+      const value = payload.find(point => point.dataKey === name)?.value;
+      return <div key={name}>
+        <span><Dot name={name} />{display || name}</span>
+        <b>{fmt(value, true)}</b>
+      </div>;
+    })}
+  </div>;
+}
 
 function RaceChart({ books, metric }) {
   const key = metric === "usd" ? "cum_pnl" : "cum_ret";
@@ -100,41 +98,29 @@ function RaceChart({ books, metric }) {
   return (
     <ResponsiveContainer width="100%" height="100%">
       <LineChart data={rows} margin={{ top: 8, right: 8, left: 4, bottom: 0 }}>
-        <CartesianGrid stroke="#222d3c" strokeDasharray="3 6" vertical={false} />
+        <CartesianGrid stroke="var(--line)" strokeDasharray="3 6" vertical={false} />
         <XAxis
           dataKey="date"
-          tick={{ fill: "#8b98a9", fontSize: 11, fontFamily: "IBM Plex Mono" }}
+          tick={{ fill: "var(--muted)", fontSize: 12 }}
           tickLine={false}
-          axisLine={{ stroke: "#263344" }}
+          axisLine={{ stroke: "var(--line)" }}
           minTickGap={48}
         />
         <YAxis
           tickFormatter={(v) => fmt(v)}
-          tick={{ fill: "#8b98a9", fontSize: 11, fontFamily: "IBM Plex Mono" }}
+          tick={{ fill: "var(--muted)", fontSize: 12 }}
           tickLine={false}
           axisLine={false}
           width={72}
         />
-        <Tooltip
-          contentStyle={{
-            background: "#121a25",
-            border: "1px solid #263344",
-            borderRadius: 6,
-            fontFamily: "IBM Plex Mono",
-            fontSize: 12,
-          }}
-          labelStyle={{ color: "#8b98a9" }}
-          formatter={(value, name) => [
-            fmt(value, true),
-            books.find((b) => b.name === name)?.display || name,
-          ]}
-        />
-        {books.map((book, i) => (
+        <Tooltip isAnimationActive={false} filterNull={false}
+          content={<ChartReadout books={books} metric={metric} />} />
+        {books.map(book => (
           <Line
             key={book.name}
             type="linear"
             dataKey={book.name}
-            stroke={colorFor(book.name)}
+            stroke={markFor(book.name).color}
             strokeWidth={2}
             strokeDasharray={book.name === "buy_and_hold" ? "7 4" : undefined}
             dot={false}
@@ -243,8 +229,10 @@ export function ChartMetric({ metric, onChange }) {
 }
 
 function Dot({ name }) {
-  return <span className={name === "buy_and_hold" ? "dot reference" : "dot"}
-    style={{ "--color": colorFor(name) }} aria-hidden="true" />;
+  const { color, path } = markFor(name);
+  return <svg className="dot" viewBox="-7 -7 14 14" aria-hidden="true">
+    <path fill={color} d={path} />
+  </svg>;
 }
 
 function Comparison({ books, start, budget, display }) {
@@ -254,10 +242,10 @@ function Comparison({ books, start, budget, display }) {
   const { leaders, gap } = leaderGap(books, twins);
   return <section className="panel" id="comparison">
     <div className="head">
-      <div><h2>Simulated books</h2>
-        <p>{usd(budget)} starting equity per book · Since {start || "—"}</p></div>
+      <h2>Simulated books</h2>
       <ChartMetric metric={metric} onChange={setMetric} />
     </div>
+    <p>{usd(budget)} starting equity per book · <span className="since">Since {start || "—"}</span></p>
     <div className="chart" aria-label={metric === "ret" ? "Cumulative return" : "Cumulative profit and loss"}>
       <RaceChart books={books} metric={metric} />
     </div>
@@ -406,11 +394,19 @@ function Targets({ data, books, display }) {
   </section>;
 }
 
+function NoticeGroup({ title, items, warning = false }) {
+  if (!items.length) return null;
+  return <section className={warning ? "notice warning" : "notice"} aria-label={title}>
+    <h2><span aria-hidden="true">{warning ? "!" : "i"}</span>{title}</h2>
+    <ul>{items.map(item => <li key={item}>{item}</li>)}</ul>
+  </section>;
+}
+
 function Notices({ data, sample, error }) {
   const e = data.execution || {};
   const stale = freshness(data, sample ? Date.parse(data.generated_at) : Date.now());
   const rejected = (e.symbols || []).filter(row => row.status === "rejected").map(row => row.symbol);
-  const notices = [
+  const warnings = [
     error && "Refresh failed · Showing the last available snapshot",
     stale.publication && "Publication overdue",
     stale.orders && "Order refresh stale",
@@ -426,23 +422,99 @@ function Notices({ data, sample, error }) {
       "Using prior close for " + data.prior_close_symbols.length + " symbols",
     Object.keys(data.dropped_history_dates || {}).length > 0 &&
       "Omitted sessions can change signals for other stocks, including RSI and ML rankings",
-    ...Object.entries(data.verified_closes || {}).map(([day, symbols]) =>
-      "Verified valuation close · " + day + " · " + symbols.join(", ")),
     ...Object.entries(data.dropped_history_dates || {}).map(([day, symbols]) =>
       "Signal history omitted " + day + " for all books · Missing bars for " + symbols.join(", ")),
     data.late_symbols?.length > 0 && "Late bars · " + data.late_symbols.join(", "),
-    e.dry_run && "Dry run · No submissions",
     e.status === "unavailable" && "Execution record unavailable",
     e.status === "skipped" && "Execution skipped · " + (e.reason || "Reason unavailable"),
     e.latest_attempt?.status === "skipped" && "Later attempt skipped · " + (e.latest_attempt.reason || "Reason unavailable"),
-    e.latest_attempt?.status === "preview" && "Later dry run · Showing the paper attempt",
     rejected.length > 0 && "Rejected orders · " + rejected.join(", "),
     e.blocked_exits === null && "Blocked exit status unavailable",
     e.blocked_exits?.length > 0 && "Blocked exits · " + e.blocked_exits.join(", "),
     e.unresolved_submissions > 0 && "Unconfirmed submissions · " + e.unresolved_submissions,
   ].filter(Boolean);
-  return notices.length ? <div className="notices" role="status">
-    {notices.map(note => <span key={note}>{note}</span>)}</div> : null;
+  const notes = [
+    e.dry_run && "Dry run · No submissions",
+    e.latest_attempt?.status === "preview" && "Later dry run · Showing the paper attempt",
+    ...Object.entries(data.verified_closes || {}).map(([day, symbols]) =>
+      "Verified valuation close · " + day + " · " + symbols.join(", ")),
+  ].filter(Boolean);
+  return <div role="status">
+    <NoticeGroup title="Needs attention" items={warnings} warning />
+    <NoticeGroup title="Notes" items={notes} />
+  </div>;
+}
+
+const SECTIONS = [
+  ["comparison", "Comparison"], ["account", "Exposure"], ["orders", "Orders"], ["targets", "Targets"],
+];
+
+function Wordmark() {
+  return <a className="wordmark" href="#top">
+    <svg width="36" height="32" viewBox="0 0 36 32" fill="currentColor" aria-hidden="true">
+      <path d="M1 17a17 17 0 0 1 34 0zM0 19h36v3H0zm4 5h28v2.5H4zm5 5h18v2H9z" />
+    </svg>Paper Ledger
+  </a>;
+}
+
+function Navigation() {
+  const [active, setActive] = useState("comparison");
+  useEffect(() => {
+    const header = document.querySelector(".mast");
+    const sections = SECTIONS.map(([id]) => document.getElementById(id));
+    const root = document.documentElement;
+    let frame;
+    function update() {
+      frame = null;
+      const top = Math.max(0, header.getBoundingClientRect().bottom) + 24;
+      const current = sections.filter(section => section.getBoundingClientRect().top <= top).at(-1);
+      const bottom = window.scrollY > 0 && window.scrollY + window.innerHeight >= root.scrollHeight - 2;
+      setActive(bottom ? "targets" : current?.id || "comparison");
+    }
+    function schedule() {
+      frame ??= requestAnimationFrame(update);
+    }
+    // Disclosures, filters and refreshes can move a section without scrolling.
+    const observer = new ResizeObserver(schedule);
+    observer.observe(document.querySelector("main"));
+    window.addEventListener("scroll", schedule, { passive: true });
+    window.addEventListener("resize", schedule);
+    update();
+    return () => {
+      observer.disconnect();
+      window.removeEventListener("scroll", schedule);
+      window.removeEventListener("resize", schedule);
+      cancelAnimationFrame(frame);
+    };
+  }, []);
+  return <nav aria-label="Ledger sections">
+    {SECTIONS.map(([id, title]) => <a key={id} href={"#" + id}
+      aria-current={id === active ? "location" : undefined}>{title}</a>)}
+  </nav>;
+}
+
+function Masthead({ sample, ready }) {
+  return <header className="mast">
+    <div className="wrap">
+      <h1><Wordmark /></h1>
+      {ready && <Navigation />}
+      <span className="badge">
+        <svg width="17" height="17" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="1.6" fill="none" aria-hidden="true">
+          <path d="m12 3 10 5-10 5L2 8zM2 12l10 5 10-5M2 16l10 5 10-5" />
+        </svg>{sample ? "Sample data" : "Paper trading"}
+      </span>
+    </div>
+  </header>;
+}
+
+// Use the publication timestamp even after a successful re-fetch of old data.
+function publicationAge(stamp) {
+  const minutes = Math.floor((Date.now() - Date.parse(stamp)) / 60000);
+  if (!Number.isFinite(minutes) || minutes < 0) return null;
+  if (!minutes) return "less than a minute ago";
+  const [count, unit] = minutes >= 1440 ? [Math.floor(minutes / 1440), "day"]
+    : minutes >= 60 ? [Math.floor(minutes / 60), "hour"] : [minutes, "minute"];
+  return count + " " + unit + (count === 1 ? "" : "s") + " ago";
 }
 
 export function Ledger({ data, sample = false, error = false, fetched }) {
@@ -451,38 +523,48 @@ export function Ledger({ data, sample = false, error = false, fetched }) {
   const common = legacy ? rebaseToCommonStart(raw) : { books: raw, start: data.start_date };
   const books = byReturn(common.books);
   const display = name => books.find(b => b.name === name)?.display || name || "Unknown";
-  return <main className="wrap">
-    <header className="head">
-      <div>
-        <div className="brand"><svg viewBox="0 0 32 32" fill="none" aria-hidden="true">
-          <rect x="1" y="1" width="30" height="30" rx="7" stroke="currentColor" />
-          <path d="M7 22V16M13 22V9M19 22V13M25 22V6" stroke="currentColor" strokeWidth="3" />
-        </svg><h1>Paper Ledger</h1>{sample && <span className="badge">Sample data</span>}</div>
-        <p>{legacy ? "Legacy comparison" : data.experiment_id} {sample && "· Fictional prices, allocations and fills"}</p>
+  const age = publicationAge(data.generated_at);
+  const experiment = legacy ? "Legacy comparison" : data.experiment_id || "—";
+  const published = timeET(data.generated_at);
+  const received = timeET(fetched ? new Date(fetched).toISOString() : null);
+  return <div id="top">
+    <Masthead ready sample={sample} />
+    <main className="wrap">
+      <div className="head snapshot">
+        <div>
+          <div className="stamp"><b>Paper trading</b> Snapshot {data.as_of || "—"}</div>
+          <p>{experiment}{sample && " · Fictional prices, allocations and fills"}</p>
+        </div>
+        <div className="dates">
+          <strong>Published {age || (published === "—" ? "—" : published + " ET")}</strong>
+          <p>{age && published + " ET · "}Fetched {received} ET</p>
+        </div>
       </div>
-      <div className="dates">
-        <strong>Snapshot {data.as_of || "—"}</strong>
-        <p>Published {timeET(data.generated_at)} ET · Fetched {timeET(fetched ? new Date(fetched).toISOString() : null)} ET</p>
-      </div>
-    </header>
-    <nav><a href="#comparison">Comparison</a><a href="#account">Exposure</a>
-      <a href="#orders">Orders</a><a href="#targets">Targets</a></nav>
-    <Notices data={data} sample={sample} error={error} />
-    <Comparison books={books} display={display} start={common.start} budget={data.book_budget} />
-    <div className="timing">{[["Latest input", data.latest_input_at], ["Cutoff", data.cutoff],
-      [data.held_from ? "Hold recorded" : "Decision", data.decision_at], ["Earliest fill", data.earliest_fill]].map(([title, time]) =>
-      <div key={title}><span>{title} · ET</span><strong>{timeET(time)}</strong></div>)}</div>
-    <Exposure key={"exposure" + data.as_of} data={data} display={display} />
-    <Orders trades={data.trades} refreshed={data.orders_refreshed_at} />
-    <Targets key={"targets" + data.as_of} data={data} books={books} display={display} />
-    <footer>Simulated books use fractional units, adjusted closes and modeled costs. Seven active books contribute to one paper account.
-      Buy &amp; hold is a reference only. Broker orders use fractional shares where permitted. A dash indicates unavailable data.</footer>
-  </main>;
+      <Notices data={data} sample={sample} error={error} />
+      <Comparison books={books} display={display} start={common.start} budget={data.book_budget} />
+      <div className="timing">{[["Latest input", data.latest_input_at], ["Cutoff", data.cutoff],
+        [data.held_from ? "Hold recorded" : "Decision", data.decision_at], ["Earliest fill", data.earliest_fill]].map(([title, time]) =>
+        <div key={title}><span>{title} · ET</span><strong>{timeET(time)}</strong></div>)}</div>
+      <Exposure key={"exposure" + data.as_of} data={data} display={display} />
+      <Orders trades={data.trades} refreshed={data.orders_refreshed_at} />
+      <Targets key={"targets" + data.as_of} data={data} books={books} display={display} />
+    </main>
+    <footer className="wrap">
+      <Wordmark />
+      <p>{experiment} · Snapshot {data.as_of || "—"}<br />
+        Published {published} ET<br />Fetched {received} ET</p>
+      <p>Simulated books use fractional units, adjusted closes and modeled costs. Seven active books contribute to one paper account.
+        Buy &amp; hold is a reference only. Broker orders use fractional shares where permitted. A dash indicates unavailable data.</p>
+    </footer>
+  </div>;
 }
 
 export default function App() {
   const state = useData();
-  return state.data ? <Ledger {...state} /> : <main className="wrap"><h1>Paper Ledger</h1>
-    <p role="status">{state.loading ? "Loading snapshot…" : "Refresh failed. No snapshot available. Retrying in one minute."}</p>
-  </main>;
+  return state.data ? <Ledger {...state} /> : <div id="top">
+    <Masthead />
+    <main className="wrap">
+      <p role="status">{state.loading ? "Loading snapshot…" : "Refresh failed. No snapshot available. Retrying in one minute."}</p>
+    </main>
+  </div>;
 }
