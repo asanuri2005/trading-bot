@@ -155,6 +155,38 @@ test("the masthead identifies paper trading and snapshot age uses publication ti
   assert.doesNotMatch(missing, / ago|NaN|Invalid Date/);
 });
 
+const summary = strategies => render({ ...sample, strategies }, { sample: true })
+  .match(/aria-label="Daily summary">([\s\S]*?)<\/section>/)[1].replace(/<[^>]*>/g, " ");
+
+test("the first render compares the active leader with the reference", () => {
+  const text = summary(sample.strategies);
+  assert.match(text, /Day 20.*Oct 28, 2026/);
+  assert.match(text, /ML LogReg.*\+5\.19%.*3\.86 pp ahead of buy &amp; hold \(\+1\.33%\)/);
+  assert.match(render(sample), /ML LogReg ahead of ML Trees \(GBT\) by 0\.83 pp/);
+  const ahead = sample.strategies.map(b => b.name === "buy_and_hold" ? { ...b, cum_ret: .1 } : b);
+  assert.match(summary(ahead), /ML LogReg.*4\.81 pp behind buy &amp; hold \(\+10\.00%\)/);
+  assert.match(summary(ahead.filter(b => b.name !== "buy_and_hold")), /— vs\. buy &amp; hold \(—\)/);
+});
+
+test("the summary is in the main landmark and the skyline is decorative", () => {
+  const html = render(sample, { sample: true });
+  assert.match(html, /<main>.*aria-label="Daily summary".*class="sky" aria-hidden="true".*<canvas/);
+  assert.match(html, /<\/canvas>.*<h2>ML LogReg.*Published.*<\/main>/);
+});
+
+test("the headline handles tied strategies, unavailable returns and short histories", () => {
+  const same = sample.strategies.map(b => ({ ...b, cum_ret: -.01 }));
+  assert.match(summary(same), /7 strategies tied.*-1\.00%.*Co-leaders.*Tied with/);
+  const pair = same.filter(b => b.name === "ml_logreg" || b.name === "ml_gbt");
+  assert.match(summary(pair), /ML Trees.*&amp; ML LogReg.*Co-leaders/);
+  assert.match(summary(same.map(b => ({ ...b, cum_ret: null }))), /No ranking/);
+  assert.match(summary([]), /No ranking/);
+  assert.match(render({ strategies: [] }), /Awaiting first close/);
+  const first = summary(same.map(b => ({ ...b, series: b.series.slice(0, 1) })));
+  assert.match(first, /Day 1.*First close/);
+  assert.doesNotMatch(first, /Leader|ahead of|behind/);
+});
+
 test("chart readout labels each mark even when one book has no point", () => {
   const props = {
     active: true, label: "2026-10-28",
