@@ -1,16 +1,8 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Skyline } from "./Skyline";
 import { byReturn, identicalBooks, leaderGap, percentagePoints, bookStats,
   readSnapshot, defaultView, filterTargets, pageOf, freshness } from "./metrics";
-import {
-  CartesianGrid,
-  Line,
-  LineChart,
-  ResponsiveContainer,
-  Tooltip,
-  XAxis,
-  YAxis,
-} from "recharts";
+import { buildPlot, dayLabel, tradingDates } from "./race";
 
 // Keys stay fixed across rankings, holdings, targets and chart tooltips.
 // Keep the neutral dash exclusive to the benchmark.
@@ -73,65 +65,71 @@ export function ChartReadout({ active, label, payload, books, metric }) {
   </div>;
 }
 
-function RaceChart({ books, metric }) {
-  const key = metric === "usd" ? "cum_pnl" : "cum_ret";
-  const fmt = metric === "usd" ? usd : pct;
-  const rows = useMemo(() => {
-    const byDate = new Map();
-    books.forEach((book) => {
-      (book.series || []).forEach((point) => {
-        if (!point.date) return;
-        if (!byDate.has(point.date)) byDate.set(point.date, { date: point.date });
-        byDate.get(point.date)[book.name] = point[key] ?? null;
-      });
-    });
-    return [...byDate.values()].sort((x, y) => x.date.localeCompare(y.date));
-  }, [books, key]);
+function RaceChart({ books, metric, dates }) {
+  const area = useRef(null);
+  const [width, setWidth] = useState(640);
+  const [inspected, inspect] = useState(null);
+  const plot = useMemo(() => buildPlot(books, dates, metric, width), [books, dates, metric, width]);
+  const { height, left, right, x, y, lines } = plot;
+  const last = dates.length - 1, index = dates.indexOf(inspected);
+  useEffect(() => {
+    const observer = new ResizeObserver(([entry]) => setWidth(Math.max(200, entry.contentRect.width)));
+    observer.observe(area.current);
+    return () => observer.disconnect();
+  }, []);
 
-  if (rows.length < 2) {
-    return (
-      <div className="empty">
-        <strong>Not enough history to chart yet</strong>
-        The reporter adds one point per market day. Check back after the next market close.
-      </div>
-    );
+  function probe(event) {
+    const box = area.current.getBoundingClientRect();
+    const px = (event.clientX - box.left) * width / box.width;
+    const i = Math.round(last * (px - left) / (right - left));
+    inspect(dates[Math.max(0, Math.min(i, last))]);
   }
-  return (
-    <ResponsiveContainer width="100%" height="100%">
-      <LineChart data={rows} margin={{ top: 8, right: 8, left: 4, bottom: 0 }}>
-        <CartesianGrid stroke="var(--line)" strokeDasharray="3 6" vertical={false} />
-        <XAxis
-          dataKey="date"
-          tick={{ fill: "var(--muted)", fontSize: 12 }}
-          tickLine={false}
-          axisLine={{ stroke: "var(--line)" }}
-          minTickGap={48}
-        />
-        <YAxis
-          tickFormatter={(v) => fmt(v)}
-          tick={{ fill: "var(--muted)", fontSize: 12 }}
-          tickLine={false}
-          axisLine={false}
-          width={72}
-        />
-        <Tooltip isAnimationActive={false} filterNull={false}
-          content={<ChartReadout books={books} metric={metric} />} />
-        {books.map(book => (
-          <Line
-            key={book.name}
-            type="linear"
-            dataKey={book.name}
-            stroke={markFor(book.name).color}
-            strokeWidth={2}
-            strokeDasharray={book.name === "buy_and_hold" ? "7 4" : undefined}
-            dot={false}
-            connectNulls={false}
-            isAnimationActive={false}
-          />
-        ))}
-      </LineChart>
-    </ResponsiveContainer>
-  );
+  function navigate(event) {
+    if (event.key === "Escape") return inspect(null);
+    const i = index < 0 ? last : index;
+    const next = { ArrowLeft: i - 1, ArrowDown: i - 1, ArrowRight: i + 1, ArrowUp: i + 1, Home: 0, End: last };
+    if (!Object.hasOwn(next, event.key)) return;
+    event.preventDefault();
+    inspect(dates[Math.max(0, Math.min(next[event.key], last))]);
+  }
+
+  return <div className="chart" ref={area}
+    aria-label={metric === "ret" ? "Cumulative return" : "Cumulative profit and loss"}>
+    {dates.length < 2 ? <div className="empty">
+      <strong>Not enough history to chart yet</strong>
+      The reporter adds one point per market day. Check back after the next market close.
+    </div> : plot.empty ? <div className="empty">No values available for this metric.</div> : <>
+      <svg viewBox={`0 -12 ${width} ${height + 50}`} tabIndex={0} role="slider"
+        aria-label="Inspect trading day" aria-valuemin={1} aria-valuemax={dates.length}
+        aria-valuenow={index < 0 ? dates.length : index + 1} aria-valuetext={dates[index] || dates[last]}
+        onFocus={() => inspect(dates[last])} onBlur={() => inspect(null)} onKeyDown={navigate}
+        onPointerMove={probe} onPointerDown={probe} onPointerLeave={() => inspect(null)}>
+        {plot.ticks.map(tick => <g key={tick} transform={`translate(0 ${y(tick)})`}>
+          <text x={left - 10} y={4} textAnchor="end">{plot.label(tick)}</text>
+          <path d={`M${left} 0H${right}`} stroke={tick ? "var(--line)" : "#626d81"}
+            strokeDasharray={tick ? "3 5" : undefined} />
+        </g>)}
+        {plot.labels.map(i => <text key={i} x={x(i)} y={height + 30}
+          textAnchor={!i ? "start" : i === last ? "end" : "middle"}>{dayLabel(dates[i])}</text>)}
+        {lines.map(line => {
+          const mark = markFor(line.name);
+          return <g key={line.name}>
+            <path className="trace" d={line.path} fill="none" stroke={mark.color}
+              strokeWidth={dates.length > 80 ? 1.8 : 2.5} strokeLinejoin="round"
+              strokeDasharray={line.name === "buy_and_hold" ? "7 5" : undefined} />
+            {line.markers.map(i => <path key={dates[i]} className="point" d={mark.path}
+              fill={mark.color} stroke="var(--ink)" strokeWidth={3} paintOrder="stroke"
+              style={{ transform: `translate(${x(i)}px, ${line.ys[i]}px)` }} />)}
+          </g>;
+        })}
+        {index >= 0 && <path stroke="var(--muted)" strokeDasharray="3 4" d={`M${x(index)} 0v${height}`} />}
+      </svg>
+      {index >= 0 && <div className="probe" role="status" style={index > last / 2 ? { left: 0 } : { right: 0 }}>
+        <ChartReadout active label={dates[index]} metric={metric} books={books}
+          payload={lines.map(line => ({ dataKey: line.name, value: line.values[index] }))} />
+      </div>}
+    </>}
+  </div>;
 }
 
 // A strategy added to the lineup later starts at zero while its rivals keep
@@ -238,6 +236,7 @@ function Dot({ name }) {
 
 function Comparison({ books, start, budget, display }) {
   const [metric, setMetric] = useState("ret");
+  const dates = useMemo(() => tradingDates(books), [books]);
   const twins = identicalBooks(books);
   const benchmark = books.find(b => b.name === "buy_and_hold");
   const { leaders, gap } = leaderGap(books, twins);
@@ -248,9 +247,7 @@ function Comparison({ books, start, budget, display }) {
       <ChartMetric metric={metric} onChange={setMetric} />
     </div>
     <p>{usd(budget)} starting equity per book · <span className="since">Since {start || "—"}</span></p>
-    <div className="chart" aria-label={metric === "ret" ? "Cumulative return" : "Cumulative profit and loss"}>
-      <RaceChart books={books} metric={metric} />
-    </div>
+    <RaceChart books={books} metric={metric} dates={dates} />
     <div className="lead">
       {gap != null && gap > 0 && <span>{leaders.map(b => display(b.name)).join(" & ")} ahead
         of {display(runnerUp.name)} by {percentagePoints(gap)}</span>}
@@ -537,8 +534,7 @@ function benchmarkComparison(leader, reference) {
 }
 
 function Snapshot({ books, data }) {
-  const dates = new Set(books.flatMap(b => (b.series || []).map(point => point.date)).filter(Boolean));
-  const days = dates.size;
+  const days = tradingDates(books).length;
   const date = data.as_of && new Date(data.as_of + "T12:00:00Z");
   const stamp = date && Number.isFinite(date.getTime())
     ? date.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric", timeZone: "UTC" }) : "—";

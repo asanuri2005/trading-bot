@@ -112,15 +112,16 @@ button:disabled { color: var(--muted); border-color: var(--line); background: tr
   summary:hover,tbody tr:hover,button:where(:enabled):hover,select:hover,input:hover { background: #202e4b; }
   button:enabled:hover,select:hover,input:hover { border-color: var(--peach); }
 }
-/* Recharts retains the last pointer coordinates on resize. Keep them local. */
-.chart { height: 280px; margin: 20px 0 0 -10px; overflow-x: clip; }
+.chart { position: relative; min-width: 0; margin: 20px 0; }
+.chart svg[role="slider"] { display: block; width: 100%; cursor: crosshair; touch-action: pan-y; }
+.chart text { font: 12px var(--sans); fill: var(--muted); }
+.probe { position: absolute; z-index: 2; top: 0; pointer-events: none; }
 .readout { background: var(--panel-2); border: 1px solid var(--line); border-radius: 10px;
   padding: 10px 12px; font-size: 12px; width: max-content; max-width: min(340px, calc(91vw - 70px)); }
 .readout strong { color: var(--muted); }
 .readout > div { display: flex; justify-content: space-between; gap: 10px; margin-top: 3px; }
 .readout span { overflow-wrap: anywhere; }
 .readout b { font-family: var(--mono); }
-.chart:has(> .empty) { height: auto; margin: 20px 0; }
 .chart .empty { border-block: 1px solid var(--line); padding: 20px 0; }
 .chart .empty strong { margin-bottom: 4px; }
 .lead { margin: 0 0 10px; }
@@ -243,7 +244,7 @@ footer .wordmark { color: var(--peach); align-self: start; justify-self: start; 
   .notice { flex-direction: column; align-items: stretch; padding: 14px; font-size: 13px; }
   .notice h2 { flex-basis: auto; }
   .switch button { padding-inline: 10px; }
-  .chart { height: 215px; margin-left: -19px; }
+  .chart { margin: 15px 0; }
   .lead { font-size: 12px; gap: 4px; }
   .book-row { grid-template-columns: minmax(0,1fr) max(68px,19%) max(86px,21%);
     gap: 5px; font-size: 12px; padding-inline: 1px; }
