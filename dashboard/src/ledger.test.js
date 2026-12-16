@@ -155,6 +155,18 @@ test("the masthead identifies paper trading and snapshot age uses publication ti
   assert.doesNotMatch(missing, / ago|NaN|Invalid Date/);
 });
 
+test("chart readout labels each mark even when one book has no point", () => {
+  const props = {
+    active: true, label: "2026-10-28",
+    books: [{ name: "ml_logreg", display: "ML LogReg" }, { name: "buy_and_hold", display: "Buy & hold" }],
+    payload: [{ dataKey: "ml_logreg", value: .25 }],
+  };
+  const tooltip = options => renderToStaticMarkup(React.createElement(ui.ChartReadout, { ...props, ...options }));
+  assert.match(tooltip({ metric: "ret" }), /2026-10-28.*<svg.*ML LogReg.*\+25\.00%.*<svg.*Buy &amp; hold.*—/);
+  assert.match(tooltip({ metric: "usd" }), /ML LogReg.*\+\$0\.25/);
+  assert.equal(tooltip({ active: false }), "");
+});
+
 test("book colors and shapes are distinct and stay put when rankings change", () => {
   const marks = strategies => {
     const html = render({ ...sample, strategies }, { sample: true });

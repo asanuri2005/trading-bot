@@ -57,6 +57,21 @@ const pct = (v, signed = false) => {
   return `${n > 0 && signed ? "+" : ""}${n.toFixed(2)}%`;
 };
 
+export function ChartReadout({ active, label, payload, books, metric }) {
+  if (!active || !payload?.length) return null;
+  const fmt = metric === "usd" ? usd : pct;
+  return <div className="readout">
+    <strong>{label}</strong>
+    {books.map(({ name, display }) => {
+      const value = payload.find(point => point.dataKey === name)?.value;
+      return <div key={name}>
+        <span><Dot name={name} />{display || name}</span>
+        <b>{fmt(value, true)}</b>
+      </div>;
+    })}
+  </div>;
+}
+
 function RaceChart({ books, metric }) {
   const key = metric === "usd" ? "cum_pnl" : "cum_ret";
   const fmt = metric === "usd" ? usd : pct;
@@ -98,22 +113,9 @@ function RaceChart({ books, metric }) {
           axisLine={false}
           width={72}
         />
-        <Tooltip
-          isAnimationActive={false}
-          itemStyle={{ color: "var(--text)" }}
-          contentStyle={{
-            background: "var(--panel-2)",
-            border: "1px solid var(--line)",
-            borderRadius: 10,
-            fontSize: 12,
-          }}
-          labelStyle={{ color: "var(--muted)" }}
-          formatter={(value, name) => [
-            fmt(value, true),
-            <><Dot name={name} />{books.find((b) => b.name === name)?.display || name}</>,
-          ]}
-        />
-        {books.map((book, i) => (
+        <Tooltip isAnimationActive={false} filterNull={false}
+          content={<ChartReadout books={books} metric={metric} />} />
+        {books.map(book => (
           <Line
             key={book.name}
             type="linear"
