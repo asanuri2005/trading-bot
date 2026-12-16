@@ -52,7 +52,7 @@ class InfrastructureTests(unittest.TestCase):
             else:
                 self.assertNotIn("s3:", policy)
 
-    def test_monitoring_has_no_notification_resources(self):
+    def test_monitoring_is_silent_by_default(self):
         self.assertIn("cron(50 17 ? * * *)", section("MonitorFunction"))
         for function in ("Signal", "Executor", "Reporter", "Monitor"):
             alarm = section(function + "Errors")
@@ -60,8 +60,31 @@ class InfrastructureTests(unittest.TestCase):
             self.assertIn(f"!Ref {function}Function", alarm)
         self.assertIn("MetricName: Invocations", section("MonitorHeartbeat"))
         self.assertIn("TreatMissingData: breaching", section("MonitorHeartbeat"))
-        self.assertNotIn("Type: AWS::SNS::", TEMPLATE)
-        self.assertEqual(TEMPLATE.count("AlarmActions: !If"), TEMPLATE.count("AWS::CloudWatch::Alarm"))
+        for param in ("AlertEmail", "AlertTopicArn"):
+            self.assertIn("Default: ''", section(param))
+        self.assertIn("HasAlertEmail: !Not [!Equals [!Ref AlertEmail, '']]", TEMPLATE)
+        self.assertIn("HasAlertTopic: !Not [!Equals [!Ref AlertTopicArn, '']]", TEMPLATE)
+        resources = re.findall(r"^  (\w+):\n    Type: AWS::SNS::", TEMPLATE, re.M)
+        self.assertCountEqual(resources, ["EmailAlertTopic", "EmailAlertSubscription", "EmailAlertPolicy"])
+        for name in resources:
+            self.assertIn("Condition: HasAlertEmail", section(name))
+
+    def test_optional_email_and_external_topic_cover_every_alarm(self):
+        alarms = re.findall(r"^  (\w+):\n    Type: AWS::CloudWatch::Alarm", TEMPLATE, re.M)
+        self.assertEqual(len(alarms), 11)
+        for alarm in alarms:
+            actions = section(alarm).split("AlarmActions:", 1)[1]
+            for condition, topic in (("HasAlertTopic", "AlertTopicArn"), ("HasAlertEmail", "EmailAlertTopic")):
+                self.assertIn(f"!If [{condition}, !Ref {topic}, !Ref 'AWS::NoValue']", actions)
+        self.assertIn("NoEcho: true", section("AlertEmail"))
+        subscription = section("EmailAlertSubscription")
+        for field in ("Protocol: email", "Endpoint: !Ref AlertEmail", "TopicArn: !Ref EmailAlertTopic"):
+            self.assertIn(field, subscription)
+        policy = section("EmailAlertPolicy")
+        for field in ("Service: cloudwatch.amazonaws.com", "Action: sns:Publish", "Resource: !Ref EmailAlertTopic",
+                      "aws:SourceAccount: !Ref AWS::AccountId", "aws:SourceArn:", "ArnEquals:"):
+            self.assertIn(field, policy)
+        self.assertCountEqual(re.findall(r"!GetAtt (\w+)\.Arn", policy), alarms)
 
     def test_no_implicit_universe_or_experiment(self):
         watchlist = section("Watchlist")
@@ -233,7 +256,7 @@ class MonitorTests(unittest.TestCase):
         self.assertIn("  RejectedOrdersAlarm:", TEMPLATE)
         alarm = section("RejectedOrdersAlarm")
         for value in ("MetricName: RejectedOrders", "Namespace: PaperLedger", "Threshold: 1",
-                      "Value: !Ref MonitorFunction", "AlarmActions: !If [HasAlertTopic"):
+                      "Value: !Ref MonitorFunction", "!If [HasAlertTopic, !Ref AlertTopicArn"):
             self.assertIn(value, alarm)
 
     def test_preview_cannot_cover_a_skipped_paper_attempt_in_either_order(self):

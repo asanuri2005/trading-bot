@@ -225,3 +225,10 @@ Starting from `8958bca` on `paper-ledger-safety`. Use synthetic broker and calen
 - [x] Python 3.12.14 passed 251/251 and Node 22.24 passed 20/20. The dashboard built with the existing bundle size warning. Template lint, SAM validation and local build passed. All 18 Python and JSON files match across each of four packages. Both 754-session smoke CSVs match v6 exactly. Models and watchlist are unchanged.
 
 Use a fresh ID for v7, keep dry-run enabled and repeat any outstanding close previews. No AWS deployment, broker access or trading was involved.
+
+## Alarm configuration after the v3.0.0 tag
+
+- [x] Reproduced the local cap mismatch and missing email option before implementation. Updated the ignored deployment settings to use the $5,000 cap with dry-run enabled. The recipient remains private.
+- [x] Added an optional stack-managed email destination for all 11 alarms. The original external topic remains independent. Both destinations default to off.
+- [x] Python passed 252/252. Template lint, SAM validation and build passed. The SAM parser verified the local overrides. The built template routed each alarm correctly with neither destination, either destination alone and both together.
+- [ ] Live activation requires a separately authorized deployment of the updated template, recipient confirmation and a delivery check. No cloud settings changed during this work.

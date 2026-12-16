@@ -25,6 +25,13 @@ Parameters:
     Default: ''
     AllowedPattern: '^$|^arn:[a-z0-9-]+:sns:[a-z0-9-]+:[0-9]{12}:[a-zA-Z0-9_-]+$'
     Description: Optional existing same-region SNS topic accepting CloudWatch alarm actions.
+  AlertEmail:
+    Type: String
+    Default: ''
+    NoEcho: true
+    MaxLength: 254
+    AllowedPattern: '^$|^[^\s@,]+@[^\s@,]+\.[^\s@,]+$'
+    Description: Optional single recipient for alarm emails. Confirm the SNS subscription after deployment.
   BookBudgetUsd:
     Type: String
     Default: '12000'
@@ -57,6 +64,7 @@ Parameters:
 
 Conditions:
   HasAlertTopic: !Not [!Equals [!Ref AlertTopicArn, '']]
+  HasAlertEmail: !Not [!Equals [!Ref AlertEmail, '']]
 
 Globals:
   Function:
@@ -241,6 +249,48 @@ Resources:
               Mode: 'OFF'
             State: ENABLED
 
+  EmailAlertTopic:
+    Type: AWS::SNS::Topic
+    Condition: HasAlertEmail
+
+  EmailAlertSubscription:
+    Type: AWS::SNS::Subscription
+    Condition: HasAlertEmail
+    Properties:
+      Protocol: email
+      Endpoint: !Ref AlertEmail
+      TopicArn: !Ref EmailAlertTopic
+
+  EmailAlertPolicy:
+    Type: AWS::SNS::TopicPolicy
+    Condition: HasAlertEmail
+    Properties:
+      Topics: [!Ref EmailAlertTopic]
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: cloudwatch.amazonaws.com
+            Action: sns:Publish
+            Resource: !Ref EmailAlertTopic
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+              ArnEquals:
+                aws:SourceArn:
+                  - !GetAtt SignalErrors.Arn
+                  - !GetAtt ExecutorErrors.Arn
+                  - !GetAtt ReporterErrors.Arn
+                  - !GetAtt MonitorErrors.Arn
+                  - !GetAtt MonitorHeartbeat.Arn
+                  - !GetAtt MissingDecisionAlarm.Arn
+                  - !GetAtt MissingExecutionAlarm.Arn
+                  - !GetAtt OverduePublicationAlarm.Arn
+                  - !GetAtt UnresolvedSubmissionsAlarm.Arn
+                  - !GetAtt RejectedOrdersAlarm.Arn
+                  - !GetAtt BlockedExitsAlarm.Arn
+
   SignalErrors:
     Type: AWS::CloudWatch::Alarm
     Properties:
@@ -256,7 +306,9 @@ Resources:
       Threshold: 1
       ComparisonOperator: GreaterThanOrEqualToThreshold
       TreatMissingData: notBreaching
-      AlarmActions: !If [HasAlertTopic, [!Ref AlertTopicArn], !Ref 'AWS::NoValue']
+      AlarmActions:
+        - !If [HasAlertTopic, !Ref AlertTopicArn, !Ref 'AWS::NoValue']
+        - !If [HasAlertEmail, !Ref EmailAlertTopic, !Ref 'AWS::NoValue']
 
   ExecutorErrors:
     Type: AWS::CloudWatch::Alarm
@@ -273,7 +325,9 @@ Resources:
       Threshold: 1
       ComparisonOperator: GreaterThanOrEqualToThreshold
       TreatMissingData: notBreaching
-      AlarmActions: !If [HasAlertTopic, [!Ref AlertTopicArn], !Ref 'AWS::NoValue']
+      AlarmActions:
+        - !If [HasAlertTopic, !Ref AlertTopicArn, !Ref 'AWS::NoValue']
+        - !If [HasAlertEmail, !Ref EmailAlertTopic, !Ref 'AWS::NoValue']
 
   ReporterErrors:
     Type: AWS::CloudWatch::Alarm
@@ -290,7 +344,9 @@ Resources:
       Threshold: 1
       ComparisonOperator: GreaterThanOrEqualToThreshold
       TreatMissingData: notBreaching
-      AlarmActions: !If [HasAlertTopic, [!Ref AlertTopicArn], !Ref 'AWS::NoValue']
+      AlarmActions:
+        - !If [HasAlertTopic, !Ref AlertTopicArn, !Ref 'AWS::NoValue']
+        - !If [HasAlertEmail, !Ref EmailAlertTopic, !Ref 'AWS::NoValue']
 
   MonitorErrors:
     Type: AWS::CloudWatch::Alarm
@@ -307,7 +363,9 @@ Resources:
       Threshold: 1
       ComparisonOperator: GreaterThanOrEqualToThreshold
       TreatMissingData: notBreaching
-      AlarmActions: !If [HasAlertTopic, [!Ref AlertTopicArn], !Ref 'AWS::NoValue']
+      AlarmActions:
+        - !If [HasAlertTopic, !Ref AlertTopicArn, !Ref 'AWS::NoValue']
+        - !If [HasAlertEmail, !Ref EmailAlertTopic, !Ref 'AWS::NoValue']
 
   MonitorHeartbeat:
     Type: AWS::CloudWatch::Alarm
@@ -324,7 +382,9 @@ Resources:
       Threshold: 1
       ComparisonOperator: LessThanThreshold
       TreatMissingData: breaching
-      AlarmActions: !If [HasAlertTopic, [!Ref AlertTopicArn], !Ref 'AWS::NoValue']
+      AlarmActions:
+        - !If [HasAlertTopic, !Ref AlertTopicArn, !Ref 'AWS::NoValue']
+        - !If [HasAlertEmail, !Ref EmailAlertTopic, !Ref 'AWS::NoValue']
 
   MissingDecisionAlarm:
     Type: AWS::CloudWatch::Alarm
@@ -341,7 +401,9 @@ Resources:
       Threshold: 1
       ComparisonOperator: GreaterThanOrEqualToThreshold
       TreatMissingData: notBreaching
-      AlarmActions: !If [HasAlertTopic, [!Ref AlertTopicArn], !Ref 'AWS::NoValue']
+      AlarmActions:
+        - !If [HasAlertTopic, !Ref AlertTopicArn, !Ref 'AWS::NoValue']
+        - !If [HasAlertEmail, !Ref EmailAlertTopic, !Ref 'AWS::NoValue']
 
   MissingExecutionAlarm:
     Type: AWS::CloudWatch::Alarm
@@ -358,7 +420,9 @@ Resources:
       Threshold: 1
       ComparisonOperator: GreaterThanOrEqualToThreshold
       TreatMissingData: notBreaching
-      AlarmActions: !If [HasAlertTopic, [!Ref AlertTopicArn], !Ref 'AWS::NoValue']
+      AlarmActions:
+        - !If [HasAlertTopic, !Ref AlertTopicArn, !Ref 'AWS::NoValue']
+        - !If [HasAlertEmail, !Ref EmailAlertTopic, !Ref 'AWS::NoValue']
 
   OverduePublicationAlarm:
     Type: AWS::CloudWatch::Alarm
@@ -375,7 +439,9 @@ Resources:
       Threshold: 1
       ComparisonOperator: GreaterThanOrEqualToThreshold
       TreatMissingData: notBreaching
-      AlarmActions: !If [HasAlertTopic, [!Ref AlertTopicArn], !Ref 'AWS::NoValue']
+      AlarmActions:
+        - !If [HasAlertTopic, !Ref AlertTopicArn, !Ref 'AWS::NoValue']
+        - !If [HasAlertEmail, !Ref EmailAlertTopic, !Ref 'AWS::NoValue']
 
   UnresolvedSubmissionsAlarm:
     Type: AWS::CloudWatch::Alarm
@@ -392,7 +458,9 @@ Resources:
       Threshold: 1
       ComparisonOperator: GreaterThanOrEqualToThreshold
       TreatMissingData: notBreaching
-      AlarmActions: !If [HasAlertTopic, [!Ref AlertTopicArn], !Ref 'AWS::NoValue']
+      AlarmActions:
+        - !If [HasAlertTopic, !Ref AlertTopicArn, !Ref 'AWS::NoValue']
+        - !If [HasAlertEmail, !Ref EmailAlertTopic, !Ref 'AWS::NoValue']
 
   RejectedOrdersAlarm:
     Type: AWS::CloudWatch::Alarm
@@ -409,7 +477,9 @@ Resources:
       Threshold: 1
       ComparisonOperator: GreaterThanOrEqualToThreshold
       TreatMissingData: notBreaching
-      AlarmActions: !If [HasAlertTopic, [!Ref AlertTopicArn], !Ref 'AWS::NoValue']
+      AlarmActions:
+        - !If [HasAlertTopic, !Ref AlertTopicArn, !Ref 'AWS::NoValue']
+        - !If [HasAlertEmail, !Ref EmailAlertTopic, !Ref 'AWS::NoValue']
 
   BlockedExitsAlarm:
     Type: AWS::CloudWatch::Alarm
@@ -426,7 +496,9 @@ Resources:
       Threshold: 1
       ComparisonOperator: GreaterThanOrEqualToThreshold
       TreatMissingData: notBreaching
-      AlarmActions: !If [HasAlertTopic, [!Ref AlertTopicArn], !Ref 'AWS::NoValue']
+      AlarmActions:
+        - !If [HasAlertTopic, !Ref AlertTopicArn, !Ref 'AWS::NoValue']
+        - !If [HasAlertEmail, !Ref EmailAlertTopic, !Ref 'AWS::NoValue']
 
   DashboardBucket:
     Type: AWS::S3::Bucket
