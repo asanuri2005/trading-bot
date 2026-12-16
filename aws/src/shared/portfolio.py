@@ -14,7 +14,7 @@ def positive(value):
     return math.isfinite(float(value)) and float(value) > 0
 
 
-def weights_for(strategy, frames, previous=None, *, prior_signals=None):
+def weights_for(strategy, frames, previous=None, *, prior_signals=None, member_votes=None):
     """Use prior holdings for rotation and per-symbol votes for daily transitions.
 
     With no saved decision, seed independent strategies from historical bars.
@@ -27,6 +27,9 @@ def weights_for(strategy, frames, previous=None, *, prior_signals=None):
     elif getattr(strategy, "cross_sectional", False):
         signals = strategy.universe_signals(frames)
         slots = min(strategy.top_n, len(frames))
+    elif member_votes is not None:
+        signals = {s: strategy.combine_votes(member_votes[s]) for s in frames}
+        slots = len(frames)
     elif prior_signals is not None and hasattr(strategy, "decision_signal"):
         signals = {s: strategy.decision_signal(px, prior_signals[s]) for s, px in frames.items()}
         slots = len(frames)

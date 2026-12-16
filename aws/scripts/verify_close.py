@@ -69,20 +69,23 @@ def verify_close(table, broker, details, *, apply=False, confirmation=None):
         if exp.get(table, "LEDGER", valuation):
             raise ValueError("valuation already frozen")
         now = exp.now()
-        calendar = {r["date"]: exp.session(r) for r in broker.calendar(date, exp.today())}
-        sessions = [d for d in calendar if d <= valuation]
+        # Cover the daily-bar lookback on both sides, including holidays.
+        day = dt.date.fromisoformat(date)
+        start = (day - dt.timedelta(days=50)).isoformat()
+        calendar = {r["date"]: exp.session(r) for r in broker.calendar(start, exp.today())}
+        sessions = [d for d in calendar if date <= d <= valuation]
         if sorted(sessions) != sorted({date, valuation}) or now < calendar[valuation].close:
             raise ValueError("require a closed session and at most one adjacent prior close")
         if valuation != date and not exp.get(table, "LEDGER", date):
             raise ValueError("prior-only review requires a previously valued session")
-        span = (dt.date.fromisoformat(exp.today()) - dt.date.fromisoformat(date)).days + 25
+        span = (dt.date.fromisoformat(exp.today()) - day).days + 25
         bars = broker.daily_bars(symbol, limit=span, adjustment="all", feed="iex")
         if not bars or any(str(b["t"])[:10] == date for b in bars):
             raise ValueError("empty source history or existing bar, review provider data")
         # Today's daily bar moves until the close. Comparing with it would let an
         # unfinished price widen the accepted range or expire the confirmation.
         closed = {d for d, s in calendar.items() if s.close <= now}
-        finished = [b for b in bars if str(b["t"])[:10] < date or str(b["t"])[:10] in closed]
+        finished = [b for b in bars if str(b["t"])[:10] in closed]
         result["nearby_closes"] = verified_close.nearby_closes(
             finished, date, details["adjusted_close"], details.get("large_move_reason"))
         # Bind both sides of the correction and the exact comparison shown

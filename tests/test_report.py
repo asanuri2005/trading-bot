@@ -45,6 +45,30 @@ class ReportTests(unittest.TestCase):
         self.assertTrue(all(t["previous_weight"] is None for t in data["targets"]))
         self.assertEqual(run, exp.get(self.table, "RUN", exp.today()))
 
+    def test_held_decision_reports_original_prices_and_input_times(self):
+        with patch.object(self.broker, "latest_trade", return_value=dict(
+                p=19.30, t=pipeline.local("15:39").isoformat())):
+            self.case.signal()
+        first = exp.get(self.table, "RUN", exp.today())
+        self.report()
+        with patch.object(exp, "today", return_value="2026-08-11"):
+            missing = self.broker.bars["B"].pop(-2)
+            self.case.signal()
+            self.broker.bars["B"].insert(-1, missing)
+            held = exp.get(self.table, "RUN", exp.today())
+            data = self.report()
+        self.assertEqual(held["targets"], first["targets"])
+        for record in (held, data):
+            self.assertEqual(record["held_from"], first["date"])
+            self.assertEqual(record["held_decision_at"], first["ts"])
+            self.assertEqual(record["input_at"], first["input_at"])
+            self.assertEqual(record["latest_input_at"], first["latest_input_at"])
+            self.assertEqual(record["signal_timing"], "held")
+        self.assertEqual(data["decision_at"], held["ts"])
+        self.assertEqual(data["late_symbols"], ["B"])
+        self.assertEqual({t["price"] for t in data["targets"]}, {19.30})
+        self.assertNotIn("member_votes", json.dumps(data))
+
     def test_previous_weight_is_keyed_by_book_and_symbol_across_a_gap(self):
         with patch.object(exp, "today", return_value="2026-08-07"):
             first = self.case.signal()["targets"]

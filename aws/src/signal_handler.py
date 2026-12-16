@@ -79,38 +79,23 @@ def lambda_handler(event, context):
     config = dict(universe=symbols, budget=budget, cost_bps=cost_bps,
                   strategies=[s.name for s in lineup],
                   model_hash=exp.digest(models), accounting_version=4,
-                  timing="calendar_close_minus_20_aligned_v6",
+                  timing="calendar_close_minus_20_aligned_v7",
                   history_sessions=HISTORY_SESSIONS, min_history_sessions=MIN_BARS,
                   max_dropped_history_dates=MAX_DROPPED_DATES)
     if exp.put_once(table, "CONFIG", "settings", config) != config:
         raise ValueError("Experiment settings changed. Use a new EXPERIMENT_ID.")
 
-    targets, books = [], {}
-    # Reconstruct the last actual decision, skipping no-trade markers. The
-    # ensemble must know the RSI member's vote even if the ensemble was flat.
+    # A missed decision has no books and cannot supersede a saved vote.
     prior = exp.previous(table, "RUN", date, required="books")
-    prior_signals = None
     # A late bar may move the common endpoint behind the last decision. Every
     # book then keeps its saved weights: older prices cannot revise newer ones.
     latest_input_at = max(input_at.values())
     hold = bool(prior and fallback) and (
         dt.datetime.fromisoformat(latest_input_at) <= dt.datetime.fromisoformat(prior["latest_input_at"]))
-    if prior:
-        prior_signals = {s: {name: book["weights"][s] > 0 for name, book in prior["books"].items()}
-                         for s in symbols}
-    for strategy in lineup:
-        if hold:
-            weights = {s: prior["books"][strategy.name]["weights"][s] for s in symbols}
-        else:
-            held = None
-            if prior_signals is not None and getattr(strategy, "stateful", False):
-                held = {s for s, votes in prior_signals.items() if votes[strategy.name]}
-            weights = portfolio.weights_for(strategy, frames, previous=held, prior_signals=prior_signals)
-        books[strategy.name] = dict(weights=weights,
-                                    buy_and_hold=getattr(strategy, "buy_and_hold", False))
-        for symbol, weight in weights.items():
-            targets.append(dict(strategy=strategy.name, symbol=symbol, signal=int(weight > 0),
-                                weight=weight, price=float(frames[symbol]["close"].iloc[-1])))
+    if hold:
+        books, targets = prior["books"], prior["targets"]
+    else:
+        books, targets = _decide(lineup, frames, prior)
 
     decided = exp.now()
     if not session.deciding(decided):
@@ -126,7 +111,12 @@ def lambda_handler(event, context):
     if fallback:
         payload["prior_close_symbols"] = symbols
     if hold:
-        payload["held_from"] = prior["date"]
+        # Keep the rejected fallback endpoint for audit, separate from the
+        # inputs that actually produced the saved targets, even across holds.
+        payload.update(signal_timing="held", fallback_input_at=latest_input_at,
+                       held_from=prior.get("held_from", prior["date"]),
+                       held_decision_at=prior.get("held_decision_at", prior["ts"]),
+                       input_at=prior["input_at"], latest_input_at=prior["latest_input_at"])
     payload["run_id"] = exp.digest({k: v for k, v in payload.items() if k != "ts"})[:24]
     saved = exp.put_once(table, "RUN", date, payload)
     if saved.get("no_trade"):
@@ -137,6 +127,33 @@ def lambda_handler(event, context):
                       "prior_close_symbols": saved.get("prior_close_symbols", []),
                       "held_from": saved.get("held_from")}))
     return {"run_id": saved["run_id"], "targets": saved["targets"]}
+
+
+def _decide(lineup, frames, prior):
+    books, targets = {}, []
+    prior_signals = None
+    if prior:
+        prior_signals = {s: {name: book["weights"][s] > 0 for name, book in prior["books"].items()}
+                         for s in frames}
+    for strategy in lineup:
+        held = member_votes = None
+        if prior_signals is not None and getattr(strategy, "stateful", False):
+            held = {s for s, votes in prior_signals.items() if votes[strategy.name]}
+        if hasattr(strategy, "decision_votes"):
+            # The majority alone cannot reconstruct a member's position.
+            saved = prior["books"][strategy.name]["member_votes"] if prior else None
+            member_votes = {s: strategy.decision_votes(frame, saved[s] if prior else None)
+                            for s, frame in frames.items()}
+        weights = portfolio.weights_for(strategy, frames, previous=held, prior_signals=prior_signals,
+                                        member_votes=member_votes)
+        book = dict(weights=weights, buy_and_hold=getattr(strategy, "buy_and_hold", False))
+        if member_votes is not None:
+            book["member_votes"] = member_votes
+        books[strategy.name] = book
+        for symbol, weight in weights.items():
+            targets.append(dict(strategy=strategy.name, symbol=symbol, signal=int(weight > 0),
+                                weight=weight, price=float(frames[symbol]["close"].iloc[-1])))
+    return books, targets
 
 
 def _align_history(frames, sessions, through):

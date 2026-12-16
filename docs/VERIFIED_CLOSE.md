@@ -25,7 +25,7 @@ Normally omit `valuation_date`. The session named by `date` must still be unvalu
 
 ### Prices outside the neighbouring closes
 
-The command compares the price with the last provider close before the date and the first one after it. Only closed sessions count, so today's unfinished bar is ignored until the close. A price more than 10% below the lower or above the higher of the two is refused, which catches a slipped decimal point or the wrong ticker. Recheck the price first. If the move is real, add `"large_move_reason"` with a short reference to the evidence. A smaller mistake can still fall inside that range, so compare the price with `nearby_closes` in the preview every time.
+The command compares the price with the last provider close before the date and the first one after it. Both dates must be completed sessions in the broker calendar. The check looks back up to 50 calendar days before the gap and ignores non-session dates and unfinished bars. At least one usable neighbouring close is required. A price more than 10% below the lower or above the higher of the two is refused, which catches a slipped decimal point or the wrong ticker. Recheck the price first. If the move is real, add `"large_move_reason"` with a short reference to the evidence. A smaller mistake can still fall inside that range, so compare the price with `nearby_closes` in the preview every time.
 
 ## Review and record
 

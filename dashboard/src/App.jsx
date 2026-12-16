@@ -420,7 +420,10 @@ function Notices({ data, sample, error }) {
     data.no_trade && "No trade · Prior holdings revalued",
     data.missing_sessions?.length > 0 && "Missed decisions · " + data.missing_sessions.join(", "),
     data.missing_inputs?.length > 0 && "Missing inputs · " + data.missing_inputs.join(", "),
-    data.prior_close_symbols?.length > 0 && "Using prior close for " + data.prior_close_symbols.length + " symbols",
+    data.held_from && "Weights and signal prices carried from " + data.held_from +
+      (data.held_decision_at ? " · Original decision " + timeET(data.held_decision_at) + " ET" : ""),
+    !data.held_from && data.prior_close_symbols?.length > 0 &&
+      "Using prior close for " + data.prior_close_symbols.length + " symbols",
     Object.keys(data.dropped_history_dates || {}).length > 0 &&
       "Omitted sessions can change signals for other stocks, including RSI and ML rankings",
     ...Object.entries(data.verified_closes || {}).map(([day, symbols]) =>
@@ -467,7 +470,7 @@ export function Ledger({ data, sample = false, error = false, fetched }) {
     <Notices data={data} sample={sample} error={error} />
     <Comparison books={books} display={display} start={common.start} budget={data.book_budget} />
     <div className="timing">{[["Latest input", data.latest_input_at], ["Cutoff", data.cutoff],
-      ["Decision", data.decision_at], ["Earliest fill", data.earliest_fill]].map(([title, time]) =>
+      [data.held_from ? "Hold recorded" : "Decision", data.decision_at], ["Earliest fill", data.earliest_fill]].map(([title, time]) =>
       <div key={title}><span>{title} · ET</span><strong>{timeET(time)}</strong></div>)}</div>
     <Exposure key={"exposure" + data.as_of} data={data} display={display} />
     <Orders trades={data.trades} refreshed={data.orders_refreshed_at} />

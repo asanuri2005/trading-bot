@@ -277,6 +277,40 @@ class WindowTests(unittest.TestCase):
             self.case.signal()
             return exp.get(self.table, "RUN", date)["books"]
 
+    def breakout_history(self):
+        # Friday's 55-session high is 19.80. Monday closes below that high
+        # even when its near-close decision crossed it.
+        bars = self.broker.bars["A"]
+        for n, bar in enumerate(bars):
+            bar["c"] = 18 if n < 286 else 19 + .02 * (n - 286)
+        bars[284]["c"], bars[285]["c"] = 19.80, 17.99
+        return bars
+
+    def test_saved_breakout_survives_final_close_until_lower_channel_exit(self):
+        self.breakout_history()
+        name = "ens_2of3"
+        first = self.decide_rsi("2026-08-10", 19.81)
+        self.assertEqual(first[name]["weights"]["A"], .25)
+        retained = self.decide_rsi("2026-08-11", 19.79)
+        self.assertEqual(retained[name]["weights"]["A"], .25)
+        exited = self.decide_rsi("2026-08-12", 19.10)
+        self.assertEqual(exited[name]["member_votes"]["A"]["donchian_55_20"], 0)
+
+    def test_breakout_vote_survives_flat_ensemble_and_missing_decision(self):
+        bars = self.breakout_history()
+        bars[-3-126]["c"] = 21  # Momentum votes no on Friday only.
+        first = self.decide_rsi("2026-08-07", 19.81)
+        self.assertEqual(first["ens_2of3"]["weights"]["A"], 0)
+        exp.put_once(self.table, "RUN", "2026-08-10", dict(date="2026-08-10", no_trade=True))
+        later = self.decide_rsi("2026-08-11", 19.79)
+        self.assertEqual(later["ens_2of3"]["weights"]["A"], .25)
+
+    def test_final_bar_cannot_invent_an_ensemble_breakout(self):
+        self.breakout_history()[-2]["c"] = 20
+        for date in ("2026-08-10", "2026-08-11"):
+            books = self.decide_rsi(date, 19.79)
+            self.assertEqual(books["ens_2of3"]["weights"]["A"], 0)
+
     def test_saved_near_close_rsi_entry_survives_daily_revision_and_votes_in_ensemble(self):
         bars = self.broker.bars["A"]
         # A prior high keeps Donchian flat. Momentum and RSI must both vote yes.

@@ -344,6 +344,20 @@ class VerifiedCloseTests(unittest.TestCase):
             with self.subTest(reference=reference), self.assertRaises(ValueError):
                 self.tool(reference=reference, corrects="third")
 
+    def test_non_session_bar_cannot_widen_range_or_expire_confirmation(self):
+        with patch.object(exp, "now", return_value=fixture.local("10:30")):
+            preview = self.tool()
+            self.broker.bars["A"].insert(-1, {"t": "2026-08-09T04:00:00Z", "c": 26})
+            with self.assertRaisesRegex(ValueError, "outside the nearby closes"):
+                self.tool(adjusted_close="26")
+            self.assertEqual(self.tool(preview["confirmation"])["status"], "recorded")
+
+    def test_weekday_absent_from_exchange_calendar_is_not_a_neighbour(self):
+        calendar = self.broker.calendar
+        with patch.object(self.broker, "calendar", side_effect=lambda a, b: [
+                s for s in calendar(a, b) if s["date"] != FIRST]):
+            self.assertEqual(list(self.tool()["nearby_closes"]), ["2026-08-06", LAST])
+
     def test_unfinished_bar_neither_expires_a_preview_nor_widens_the_range(self):
         today = self.broker.bars["A"][-1]
         self.assertEqual(today["t"][:10], LAST)

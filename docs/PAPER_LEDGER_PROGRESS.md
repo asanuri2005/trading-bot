@@ -213,3 +213,15 @@ Local branch paper-ledger-safety. Preserve the two existing commits, frozen mode
 - [x] Late bars. RSI-2 kept its position when only older prices were available, while the other books recalculated on them. Every book now keeps its last weights and the RUN records `held_from`. The per-strategy freeze this replaced is removed. A new test failed first, and a second covers the late bar after a missed day, which still decides normally.
 
 Both changes are part of timing policy v6, which has not been started. Final Python 3.12 discovery passed 245/245. No hosted broker, AWS or CI behavior was tested.
+
+## Draft PR 2 follow-up
+
+Starting from `8958bca` on `paper-ledger-safety`. Use synthetic broker and calendar fixtures throughout.
+
+- [x] Reproduced all three findings before editing production code. Six Python cases and one dashboard case failed, including a spurious breakout and a lost minority vote.
+- [x] Saved each member vote in the private ensemble book under policy v7. All 31 session tests passed, including a real exit, a missed session and both directions of final-bar revision.
+- [x] Held targets keep their original signal prices and input times. The snapshot distinguishes the source decision, rejected fallback and current hold. A 50-symbol replay carried all 400 targets and resumed on fresh inputs. The held RUN used 50,807 of 350,000 allowed bytes.
+- [x] Checked comparison bars on both sides against completed calendar sessions. A Sunday and an exchange holiday cannot replace the prior close. An irrelevant weekend bar no longer affects confirmation.
+- [x] Python 3.12.14 passed 251/251 and Node 22.24 passed 20/20. The dashboard built with the existing bundle size warning. Template lint, SAM validation and local build passed. All 18 Python and JSON files match across each of four packages. Both 754-session smoke CSVs match v6 exactly. Models and watchlist are unchanged.
+
+Use a fresh ID for v7, keep dry-run enabled and repeat any outstanding close previews. No AWS deployment, broker access or trading was involved.

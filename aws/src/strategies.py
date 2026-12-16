@@ -197,12 +197,19 @@ class DonchianBreakout:
         self.entry_n, self.exit_n = entry_n, exit_n
         self.name = f"donchian_{entry_n}_{exit_n}"
 
-    def signals(self, prices: pd.DataFrame) -> pd.Series:
-        c = prices["close"]
+    def _conditions(self, c):
         hi = c.rolling(self.entry_n).max().shift(1)
         lo = c.rolling(self.exit_n).min().shift(1)
-        enter = (c > hi).to_numpy()
-        leave = (c < lo).to_numpy()
+        return (c > hi).to_numpy(), (c < lo).to_numpy()
+
+    def decision_signal(self, prices, previous):
+        """A finalized daily bar may change the channel, never the saved vote."""
+        enter, leave = self._conditions(prices["close"])
+        return int(not leave[-1] if previous[self.name] else enter[-1])
+
+    def signals(self, prices: pd.DataFrame) -> pd.Series:
+        c = prices["close"]
+        enter, leave = self._conditions(c)
         sig = np.zeros(len(c), dtype=int)
         in_pos = False
         for t in range(len(c)):
@@ -409,11 +416,17 @@ class Ensemble:
         self.min_votes = min_votes
         self.name = f"ens_{min_votes}of{len(self.members)}"
 
+    def decision_votes(self, prices, previous=None):
+        """Seed each member from history once, then advance its own saved vote."""
+        return {m.name: (m.decision_signal(prices, previous)
+                         if previous is not None and hasattr(m, "decision_signal")
+                         else int(m.signals(prices).iloc[-1])) for m in self.members}
+
+    def combine_votes(self, votes):
+        return int(sum(votes.values()) >= self.min_votes)
+
     def decision_signal(self, prices, previous):
-        """Use each member's own saved state, independent of the combined vote."""
-        votes = sum(m.decision_signal(prices, previous) if hasattr(m, "decision_signal")
-                    else m.signals(prices).iloc[-1] for m in self.members)
-        return int(votes >= self.min_votes)
+        return self.combine_votes(self.decision_votes(prices, previous))
 
     def signals(self, prices: pd.DataFrame) -> pd.Series:
         votes = sum(m.signals(prices) for m in self.members)

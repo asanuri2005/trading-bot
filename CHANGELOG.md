@@ -5,10 +5,10 @@ its results are compared only against books that ran under the same rules.
 
 ## Unreleased — December 15, 2026
 
-- Preserve the last saved RSI-2 position in both standalone and ensemble decisions, including across missed sessions and late inputs. Use a fresh experiment ID for timing policy v6.
+- Preserve the last saved RSI-2 position in both standalone and ensemble decisions, including across missed sessions and late inputs. Save each ensemble vote so a later daily close cannot create or erase a near-close breakout. Use a fresh experiment ID for timing policy v7.
 - Require fresh approval for a prior price when a returned provider bar superseded an unused review. Bind previews to previous evidence and nearby prices. Refuse archived reference reuse.
-- Keep every book's last weights when a late bar leaves only prices older than that decision. The RUN names the decision it kept in `held_from`.
-- Ignore the unfinished daily bar when comparing a reviewed close with its neighbours. A preview made during trading hours no longer expires as that bar moves.
+- Keep every book's last weights when a late bar leaves only prices older than that decision. The RUN and dashboard preserve the original signal prices, input times and decision date.
+- Ignore non-session dates and unfinished bars on either side of a reviewed close. A preview made during trading hours no longer expires as that bar moves.
 - Use a fresh experiment for up to 260 aligned sessions, at least 210, with at most five omitted dates. Disclose affected tickers and the effect on other stocks.
 - Keep missing valuations blocked until provider recovery or an independently verified close. Add a leased review command, replay checks and dashboard disclosures. The command shows the closes either side, asks for a documented reason when a price is over 10% outside them, and can replace an entry until a valuation uses it.
 - Alert on expired and canceled reductions with unfilled shares. Clear obsolete trim alerts after verified small adjustments. Support atomic attribution corrections and separate references for related transfers and dividends.

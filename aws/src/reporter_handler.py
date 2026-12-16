@@ -71,6 +71,10 @@ def _decision(table, run):
     dropped = {day: [s for s in symbols if s in universe]
                for day, symbols in run.get("dropped_history_dates", {}).items()
                if _valid_date(day)}
+    held_from = run.get("held_from")
+    if run.get("signal_timing") == "held" and _valid_date(held_from) and held_from < run["date"]:
+        flags.update(held_from=held_from, held_decision_at=_timestamp(run.get("held_decision_at")),
+                     fallback_input_at=_timestamp(run.get("fallback_input_at")))
     return dict(targets=targets, prior_target_date=prior.get("date"), dropped_history_dates=dropped,
                 signal_timing=run.get("signal_timing"), cutoff=_timestamp(run.get("cutoff")),
                 decision_at=None if run.get("no_trade") else _timestamp(run.get("ts")),

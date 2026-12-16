@@ -160,6 +160,16 @@ test("unknown broker state and later attempts cannot look like an empty order hi
   assert.doesNotMatch(valid, /Blocked exit status unavailable/);
 });
 
+test("held targets identify the original decision without claiming a new price", () => {
+  const prior = { ...sample, prior_close_symbols: ["SIM01"], late_symbols: ["SIM01"] };
+  const held = render({ ...prior, held_from: "2026-09-14", held_decision_at: "2026-09-14T15:41:00-04:00" });
+  assert.match(held, /Weights and signal prices carried from 2026-09-14/);
+  assert.match(held, /15:41/);
+  assert.match(held, /Late bars · SIM01/);
+  assert.doesNotMatch(held, /Using prior close/);
+  assert.match(render(prior), /Using prior close for 1 symbol/);
+});
+
 test("common omissions in signal history are visible with dates and symbols", () => {
   const html = render({ ...sample, dropped_history_dates: { "2026-09-14": ["SIM02", "SIM03"] } });
   assert.match(html, /Signal history omitted/);
