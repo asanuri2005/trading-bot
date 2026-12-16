@@ -392,11 +392,19 @@ function Targets({ data, books, display }) {
   </section>;
 }
 
+function NoticeGroup({ title, items, warning = false }) {
+  if (!items.length) return null;
+  return <section className={warning ? "notice warning" : "notice"} aria-label={title}>
+    <h2><span aria-hidden="true">{warning ? "!" : "i"}</span>{title}</h2>
+    <ul>{items.map(item => <li key={item}>{item}</li>)}</ul>
+  </section>;
+}
+
 function Notices({ data, sample, error }) {
   const e = data.execution || {};
   const stale = freshness(data, sample ? Date.parse(data.generated_at) : Date.now());
   const rejected = (e.symbols || []).filter(row => row.status === "rejected").map(row => row.symbol);
-  const notices = [
+  const warnings = [
     error && "Refresh failed · Showing the last available snapshot",
     stale.publication && "Publication overdue",
     stale.orders && "Order refresh stale",
@@ -412,23 +420,27 @@ function Notices({ data, sample, error }) {
       "Using prior close for " + data.prior_close_symbols.length + " symbols",
     Object.keys(data.dropped_history_dates || {}).length > 0 &&
       "Omitted sessions can change signals for other stocks, including RSI and ML rankings",
-    ...Object.entries(data.verified_closes || {}).map(([day, symbols]) =>
-      "Verified valuation close · " + day + " · " + symbols.join(", ")),
     ...Object.entries(data.dropped_history_dates || {}).map(([day, symbols]) =>
       "Signal history omitted " + day + " for all books · Missing bars for " + symbols.join(", ")),
     data.late_symbols?.length > 0 && "Late bars · " + data.late_symbols.join(", "),
-    e.dry_run && "Dry run · No submissions",
     e.status === "unavailable" && "Execution record unavailable",
     e.status === "skipped" && "Execution skipped · " + (e.reason || "Reason unavailable"),
     e.latest_attempt?.status === "skipped" && "Later attempt skipped · " + (e.latest_attempt.reason || "Reason unavailable"),
-    e.latest_attempt?.status === "preview" && "Later dry run · Showing the paper attempt",
     rejected.length > 0 && "Rejected orders · " + rejected.join(", "),
     e.blocked_exits === null && "Blocked exit status unavailable",
     e.blocked_exits?.length > 0 && "Blocked exits · " + e.blocked_exits.join(", "),
     e.unresolved_submissions > 0 && "Unconfirmed submissions · " + e.unresolved_submissions,
   ].filter(Boolean);
-  return notices.length ? <div className="notices" role="status">
-    {notices.map(note => <span key={note}>{note}</span>)}</div> : null;
+  const notes = [
+    e.dry_run && "Dry run · No submissions",
+    e.latest_attempt?.status === "preview" && "Later dry run · Showing the paper attempt",
+    ...Object.entries(data.verified_closes || {}).map(([day, symbols]) =>
+      "Verified valuation close · " + day + " · " + symbols.join(", ")),
+  ].filter(Boolean);
+  return <div role="status">
+    <NoticeGroup title="Needs attention" items={warnings} warning />
+    <NoticeGroup title="Notes" items={notes} />
+  </div>;
 }
 
 export function Ledger({ data, sample = false, error = false, fetched }) {

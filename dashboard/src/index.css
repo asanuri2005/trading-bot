@@ -32,15 +32,27 @@ p strong { color: var(--text); }
 .head,.lead { justify-content: space-between; }
 .brand svg { width: 31px; color: #80bcff; }
 .dates { text-align: right; }
-.badge,.tag,.notices span {
+.badge,.tag {
   font: 12px/1.4 var(--mono); color: #91c4ff; background: #233853;
   border-radius: 5px; padding: 4px 8px;
 }
 nav { border-block: 1px solid var(--line); margin: 20px 0; gap: 0; }
 nav a { color: #bed0e5; padding: 12px 18px 12px 0; text-decoration: none; font-weight: 500; }
 nav a:hover { color: white; text-decoration: underline; }
-.notices { display: flex; flex-wrap: wrap; gap: 7px; margin-bottom: 18px; }
-.notices span,.tag.deferred,.tag.pending,.tag.partially_filled,.tag.new { background: #393126; color: #ffd393; }
+.notice { display: flex; align-items: baseline; gap: 8px 24px; margin-bottom: 12px; padding: 14px 18px;
+  border-radius: 10px; background: var(--panel-2); font-size: 14px; }
+.notice h2 { display: flex; align-items: center; gap: 8px; flex: 0 0 146px;
+  font-size: 15px; letter-spacing: -.02em; }
+.notice h2 span { display: grid; place-items: center; font: bold 13px var(--mono);
+  border: 1.5px solid; border-radius: 50%; width: 19px; height: 19px; }
+.notice ul { margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px 24px; list-style: none; }
+.notice li { overflow-wrap: anywhere; }
+.notice.warning { background: #352433; }
+.warning h2 { color: var(--neg); }
+.warning ul { display: grid; flex: 1; grid-template-columns: repeat(auto-fit,minmax(min(100%,300px),1fr)); }
+.warning li { padding-inline-start: 1em; list-style: disc inside; text-indent: -1em; }
+.warning li::marker { color: var(--neg); }
+.tag.deferred,.tag.pending,.tag.partially_filled,.tag.new { background: #393126; color: #ffd393; }
 .tag.blocked,.tag.rejected { background: #402930; color: #ffada5; }
 .tag.filled { background: #1d3933; color: #7bdbad; }
 .tag.unchanged { color: var(--muted); background: var(--line); }
@@ -142,6 +154,8 @@ footer { padding: 0 4px; }
   .dates { text-align: left; }
   .panel { padding-block: 16px 10px; }
   .panel p { font-size: 13px; }
+  .notice { flex-direction: column; align-items: stretch; padding: 14px; font-size: 13px; }
+  .notice h2 { flex-basis: auto; }
   .switch button { padding-inline: 10px; }
   nav { justify-content: space-between; margin: 14px 0; }
   nav a { font-size: 14px; padding: 13px 2px; }

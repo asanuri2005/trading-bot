@@ -161,6 +161,18 @@ test("fetch errors, stale orders, dry-run and skipped execution are visible toge
     "Dry run", "Execution skipped", "open orders", "SIM01"]) assert.ok(html.includes(phrase), phrase);
 });
 
+test("refresh and execution warnings precede dry-run and valuation notes", () => {
+  const data = { ...sample, execution: { ...sample.execution, dry_run: true },
+    verified_closes: { "2026-10-27": ["SIM03"] } };
+  const notesOnly = render(data, { sample: true });
+  assert.match(notesOnly, /Notes.*Dry run.*Verified valuation close/);
+  assert.doesNotMatch(notesOnly, /Needs attention/);
+  const mixed = render({ ...data, execution: { ...data.execution, blocked_exits: ["SIM09"] } },
+    { sample: true, error: true });
+  assert.match(mixed, /Needs attention.*Refresh failed.*Blocked exits · SIM09.*Notes.*Dry run/);
+  assert.doesNotMatch(render(sample, { sample: true }), /Needs attention|Notes/);
+});
+
 test("unknown broker state and later attempts cannot look like an empty order history", () => {
   const outage = render({ ...sample, trades: null, orders_refreshed: false,
     execution: { status: "unavailable", blocked_exits: null, unresolved_submissions: null } });
