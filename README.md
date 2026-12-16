@@ -47,7 +47,9 @@ flowchart LR
 
 **Stack:** Python 3.12 on Lambda, pandas/NumPy, DynamoDB, SSM Parameter Store, EventBridge Scheduler, S3/CloudFront, AWS SAM, React, Vite, and Recharts. Research tools also run on Python 3.11. CI tests both Python versions and builds the dashboard with Node.js 22.
 
-On normal market days, the signal function runs at **15:40**, the executor at **15:45**, and the reporter at **17:15**, all in `America/New_York`. Signals use completed daily bars plus each stock's 15:40 price as a stand-in for the close, so they act on the same session. Holidays are checked against Alpaca's calendar; the executor skips early-close sessions when its schedule falls after the close.
+New York session times come from the broker calendar. Decisions start 20 minutes before close and the executor opens 15 minutes before close (15:40/15:45 normally, 12:40/12:45 on a 13:00 close). Both schedules run weekday candidates. Calendar and clock gates suppress holidays and the wrong window. The reporter runs at 17:15. The health check follows the 17:45 publication deadline.
+
+**Upgrade requires a new experiment ID.** Read the [operator guide](GUIDE.md) and [ownership migration](docs/OWNERSHIP.md) before deploying. Dry run is the default. No legacy holding is automatically assigned. This checkout does not attest to the current hosted configuration.
 
 ## Strategy comparison
 
@@ -64,16 +66,19 @@ Each simulated book starts with **$12,000**, includes idle cash in equity, and m
 | ML Trees (GBT) | Gradient-boosted trees on the same features and labels; logistic regression is its baseline |
 | Buy & hold | Equal-weight initial investment held as a reference |
 
-The seven active strategies also contribute targets to **one combined Alpaca paper portfolio**, traded in fractional shares. Buy-and-hold is a simulated reference only. The eight cards are not eight separately executed brokerage accounts.
+The seven active strategies also contribute targets to **one combined Alpaca paper portfolio**, traded in fractional shares. Buy-and-hold is a simulated reference only. The benchmark contributes no broker shares. Expand a simulated book for its positions or inspect a symbol in the combined account for planned, filled and residual quantities.
 
 ## Reliability and accounting
 
 - **Cash counts.** Return is total equity divided by the initial budget minus one. Inactive allocations remain cash. Sells precede buys, and simulated purchases include costs in their cash limit.
-- **A complete day or no update.** A single immutable `RUN` contains the signal batch, and a single immutable `LEDGER` contains all eight valuations. Missing inputs stop publication rather than partially advancing the comparison.
-- **Retries preserve decisions.** Stable client order IDs, saved execution plans, broker reconciliation, and a DynamoDB lease protect against duplicate submissions and overlapping invocations.
-- **Fills remain distinct from targets.** The reporter refreshes delayed fills. Order records are keyed by broker order ID so changing update timestamps do not create duplicate dashboard rows.
+- **Chronological snapshots.** One complete RUN and LEDGER per session. After inception, a missing decision is marked as no trade at the close, without fees. Missing closes block valuation until source repair or [audited recovery](docs/VERIFIED_CLOSE.md). Signals use up to 260 common completed sessions, at least 210, with up to five disclosed omissions. From the second decision onward, RSI-2 and its ensemble vote use the last saved RSI position.
+- **Retries preserve decisions.** Saved plans freeze deferred symbols through the session. A global lease, scoped client IDs and cumulative fill evidence protect against duplicate submission. Uncertain submissions require reconciliation.
+- **Positions require evidence.** Every broker quantity must agree with verified fills and reviewed adjustments, including fractions. An unexplained holding pauses the account.
+- **Fills remain distinct from targets.** The reporter refreshes delayed fills. Order records use the account and experiment scope, session date and client order ID. Changing update timestamps does not create duplicate dashboard rows.
 - **Experiments are explicit.** The universe, budget, costs, lineup, and model hash are frozen per experiment. A changed configuration needs a new experiment ID; old records remain available.
-- **Paper execution only.** New deployments default to `DryRun=true`, and the executor rejects the live-money endpoint. The existing demonstration deployment has paper execution enabled.
+- **Paper execution only.** New deployments default to `DryRun=true`, and the executor rejects the live-money endpoint.
+
+The [operator guide](GUIDE.md) covers signal history exclusions and rejection alarms. Use the [share adjustment procedure](docs/OWNERSHIP.md#record-a-share-adjustment) for independently verified transfers, stock dividends and reversals.
 
 See [the implementation review](docs/ACCOUNTING_AND_EXECUTION.md) and [dated paper-launch checks](docs/PAPER_LAUNCH_2026-09.md) for details and limitations.
 
@@ -91,7 +96,7 @@ Activate with `.venv\Scripts\Activate.ps1` in Windows PowerShell, or `source .ve
 python -m pip install -r requirements-dev.txt
 python -m unittest discover -s tests -v
 npm ci --prefix dashboard
-node --test dashboard/src/metrics.test.js
+npm test --prefix dashboard
 npm run build --prefix dashboard
 ```
 
@@ -107,8 +112,10 @@ To evaluate the two ML books walk-forward on the watchlist (quarterly refits, ea
 
 ```bash
 python ml_rank.py --watchlist watchlist.txt --start 2005-01-01            # evaluate only
-python ml_rank.py --watchlist watchlist.txt --start 2005-01-01 --export   # also write models/ml_*.json
+python ml_rank.py --watchlist watchlist.txt --start 2005-01-01 --export   # write fresh candidates under output/ml_rank/candidates/
 ```
+
+The [research protocol](docs/RESEARCH_PROTOCOL.md) describes the observed calendar, common label endpoints, lagged execution, costs, IC intervals, feature versions and manifests. Earlier returns and significance estimates are historical pending rerun. Existing models keep their original inference semantics.
 
 The tree model's hyperparameters are fixed in the script before any result is seen. Exported models run in pure NumPy inside Lambda; a check refuses to export if that evaluator differs from LightGBM. Changing a model changes the experiment's model hash, so a retrained model needs a new experiment ID. The original single-stock model and its trainer (`ml_train.py`, `models/logreg.json`) are kept for reference.
 
@@ -122,13 +129,15 @@ The tree model's hyperparameters are fixed in the script before any result is se
 | `ml_rank.py`, `models/ml_*.json` | Walk-forward training of the two ML books and their frozen models |
 | `ml_train.py`, `models/logreg.json` | The original single-stock model, kept for reference |
 | `aws/template.yaml` | Infrastructure as code and schedule configuration |
-| `aws/src/` | Signal, execution, reporting, and shared accounting/state code |
+| `aws/src/` | Signal, execution, reporting, monitoring and shared accounting/state |
+| `migration_preview.py` | Read-only comparison of local quantity exports |
+| `research_manifest.py` | Evaluation inputs, dates, source fingerprints and settings |
 | `dashboard/` | React dashboard and synthetic sample |
 | `tests/` | Accounting, research, and broker regression tests |
 | `.github/workflows/ci.yml` | Automated tests, artifact checks, and frontend build |
 | `watchlist.txt` | Local ticker universe; publishing it is an explicit operation |
 
-`make sync` copies the shared strategy code and frozen model into the Lambda package. CI checks that the copies match. On Windows, the Make targets require Git Bash and GNU Make; the individual Python/npm commands above work without Make.
+`make sync` verifies both frozen ranker files before copying only the shared strategy code into the Lambda package. CI checks that the copies match. On Windows, the Make targets require Git Bash and GNU Make; the individual Python/npm commands above work without Make.
 
 ## Deploy your own instance
 

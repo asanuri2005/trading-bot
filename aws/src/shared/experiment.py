@@ -11,6 +11,7 @@ import hashlib
 import json
 import time
 import uuid
+from dataclasses import dataclass
 from zoneinfo import ZoneInfo
 
 from shared import runtime
@@ -19,9 +20,45 @@ LEASE_KEY = {"pk": "LOCK#paper-executor", "sk": "latest"}
 MAX_RECORD_BYTES = 350_000  # stays under DynamoDB's 400 KB item limit
 
 
+NY = ZoneInfo("America/New_York")
+
+
+def now():
+    return dt.datetime.now(NY)
+
+
+@dataclass(frozen=True)
+class Session:
+    opening: dt.datetime
+    cutoff: dt.datetime
+    execution: dt.datetime
+    close: dt.datetime
+
+    def deciding(self, when):
+        return self.cutoff <= when < self.execution
+
+    def executing(self, when):
+        return self.execution <= when < self.close
+
+
+def session(row):
+    def local(key):
+        return dt.datetime.fromisoformat(f"{row['date']}T{row[key]}").replace(tzinfo=NY)
+    close = local("close")
+    return Session(local("open"), close - dt.timedelta(minutes=20),
+                   close - dt.timedelta(minutes=15), close)
+
+
+def print_time(trade):
+    stamp = dt.datetime.fromisoformat(str(trade["t"]).replace("Z", "+00:00"))
+    if stamp.tzinfo is None:
+        raise ValueError("missing trade timezone")
+    return stamp.astimezone(NY)
+
+
 def today():
     """The current trading date in New York time."""
-    return dt.datetime.now(ZoneInfo("America/New_York")).date().isoformat()
+    return now().date().isoformat()
 
 
 def experiment_id():
@@ -62,6 +99,34 @@ def history(table, kind):
         kwargs["ExclusiveStartKey"] = response["LastEvaluatedKey"]
 
 
+def previous(table, kind, date, required=None):
+    """Newest eligible record strictly before date, skipping incompatible rows."""
+    return _eligible(table, kind, required, before=date)
+
+
+def first(table, kind, required=None):
+    return _eligible(table, kind, required, before=None)
+
+
+def _eligible(table, kind, required, before):
+    from boto3.dynamodb.conditions import Key
+
+    condition = Key("pk").eq(f"{kind}#{experiment_id()}")
+    if before is not None:
+        condition &= Key("sk").lt(before)
+    query = dict(KeyConditionExpression=condition, ScanIndexForward=before is None,
+                 Limit=1, ConsistentRead=True)
+    while True:
+        page = table.query(**query)
+        for item in page.get("Items", []):
+            record = json.loads(item["payload"])
+            if required is None or required in record:
+                return record
+        if not page.get("LastEvaluatedKey"):
+            return None
+        query["ExclusiveStartKey"] = page["LastEvaluatedKey"]
+
+
 def put_once(table, kind, date, payload):
     """Store `payload` unless a record already exists, then return the stored one.
 
@@ -79,7 +144,7 @@ def put_once(table, kind, date, payload):
     return get(table, kind, date)
 
 
-def acquire_executor(table, duration=300):
+def acquire_executor(table, duration=300, *, key=LEASE_KEY):
     """Take the executor lease for `duration` seconds, or return None if it is held.
 
     The executor and the reporter's order refresh share this lease, so only one
@@ -88,7 +153,7 @@ def acquire_executor(table, duration=300):
     owner = uuid.uuid4().hex
     now = int(time.time())
     try:
-        table.put_item(Item=dict(LEASE_KEY, owner=owner, expires=now + duration),
+        table.put_item(Item=dict(key, owner=owner, expires=now + duration),
                        ConditionExpression="attribute_not_exists(pk) OR #expires < :now",
                        ExpressionAttributeNames={"#expires": "expires"},
                        ExpressionAttributeValues={":now": now})
@@ -99,10 +164,10 @@ def acquire_executor(table, duration=300):
     return owner
 
 
-def release_executor(table, owner):
+def release_executor(table, owner, *, key=LEASE_KEY):
     """Release the lease, but only if `owner` still holds it."""
     try:
-        table.delete_item(Key=LEASE_KEY, ConditionExpression="#owner = :owner",
+        table.delete_item(Key=key, ConditionExpression="#owner = :owner",
                           ExpressionAttributeNames={"#owner": "owner"},
                           ExpressionAttributeValues={":owner": owner})
     except Exception as exc:

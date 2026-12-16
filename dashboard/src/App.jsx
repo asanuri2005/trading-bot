@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from "react";
-import { byReturn, identicalBooks, leaderGap, percentagePoints } from "./metrics";
+import { byReturn, identicalBooks, leaderGap, percentagePoints, bookStats,
+  readSnapshot, defaultView, filterTargets, pageOf, freshness } from "./metrics";
 import {
   CartesianGrid,
   Line,
@@ -58,7 +59,7 @@ const usd = (v, signed = false) => {
     Number(v).toLocaleString("en-US", {
       style: "currency",
       currency: "USD",
-      maximumFractionDigits: Math.abs(v) >= 1000 ? 0 : 2,
+      maximumFractionDigits: 2,
     })
   );
 };
@@ -73,97 +74,6 @@ const pct = (v, signed = false) => {
   return `${n > 0 && signed ? "+" : ""}${n.toFixed(2)}%`;
 };
 
-function useData() {
-  const [state, setState] = useState({ loading: true, data: null, sample: false });
-  useEffect(() => {
-    let cancelled = false;
-    const controller = new AbortController();
-    const sample = new URLSearchParams(window.location.search).get("sample") === "1";
-    const refresh = async () => {
-      try {
-        const res = await fetch(sample ? "sample-data.json" : "data.json", { cache: "no-store", signal: controller.signal });
-        if (!res.ok) throw new Error("Data unavailable");
-        const data = await res.json();
-        if (!Array.isArray(data.strategies)) throw new Error("Invalid ledger");
-        if (!cancelled) setState({ loading: false, data, sample, error: false });
-      } catch {
-        if (!cancelled) setState(s => ({ ...s, loading: false, error: true }));
-      }
-    };
-    refresh();
-    const timer = setInterval(refresh, 60000);
-    return () => { cancelled = true; controller.abort(); clearInterval(timer); };
-  }, []);
-  return state;
-}
-
-function PnlDelta({ value, pctValue, label = "today" }) {
-  const cls = value > 0 ? "pos" : value < 0 ? "neg" : "flat";
-  const text =
-    value === 0
-      ? `flat ${label}`
-      : `${usd(value, true)} · ${pct(pctValue, true)} ${label}`;
-  return <div className={`delta ${cls}`}>{text}</div>;
-}
-
-function BookCard({ book, color, twins = [] }) {
-  const positions = Object.entries(book.positions || {});
-  return (
-    <section className="card book" style={{ "--book-color": color }}>
-      <h2>{book.display}</h2>
-      {twins.length > 0 && (
-        <p className="twin-note">
-          Same holdings as {twins.join(" and ")} every day so far: one result, not two.
-        </p>
-      )}
-      {/* Return leads, dollars follow: the dollar figure mostly tracks how
-          many names a book happens to hold, not how well it picked them. */}
-      <p className={`big ${(book.cum_ret || 0) >= 0 ? "pos" : "neg"}`}>
-        {pct(book.cum_ret, true)}
-      </p>
-      <div className="subline">
-        {usd(book.cum_pnl, true)} P&amp;L · {usd(book.equity)} total equity
-      </div>
-      <div className="subline">{usd(book.cash)} cash · {usd(book.capital)} invested</div>
-      <div className="subline">Starting budget {usd(book.initial_budget)}</div>
-      <PnlDelta value={book.day_pnl} pctValue={book.day_ret} />
-      <div className="holdings">
-        {positions.length === 0
-          ? "No open positions — waiting for a signal."
-          : positions.map(([sym, qty]) => (
-              <div key={sym}>
-                simulated <span>{Number(qty).toFixed(3)} {sym} units</span>
-              </div>
-            ))}
-      </div>
-    </section>
-  );
-}
-
-// Books are ranked on return, not dollars: one holding three names cannot be
-// compared to one holding twelve on P&L alone, since the wider book simply has
-// more capital at work. Percentage removes the size difference.
-
-// Twins lead together, and their lead is measured against the best book
-// outside the pair; otherwise identical books would read as "dead even".
-function Scoreline({ books, twins }) {
-  if (books.length < 2) return null;
-  const { leaders, gap } = leaderGap(books, twins);
-  if (gap === null) return <div className="scoreline flat">all books identical so far</div>;
-  if (Math.abs(gap) < 0.00005) return <div className="scoreline flat">dead even</div>;
-  return (
-    <div className="scoreline">
-      {leaders.map((book, i) => (
-        <React.Fragment key={book.name}>
-          {i > 0 && " and "}
-          <span style={{ color: colorFor(book.name) }}>{book.display}</span>
-        </React.Fragment>
-      ))}{" "}
-      {leaders.length > 1 ? "lead" : "leads"} by {percentagePoints(gap)}
-    </div>
-  );
-}
-
 function RaceChart({ books, metric }) {
   const key = metric === "usd" ? "cum_pnl" : "cum_ret";
   const fmt = metric === "usd" ? usd : pct;
@@ -171,6 +81,7 @@ function RaceChart({ books, metric }) {
     const byDate = new Map();
     books.forEach((book) => {
       (book.series || []).forEach((point) => {
+        if (!point.date) return;
         if (!byDate.has(point.date)) byDate.set(point.date, { date: point.date });
         byDate.get(point.date)[book.name] = point[key] ?? null;
       });
@@ -187,7 +98,7 @@ function RaceChart({ books, metric }) {
     );
   }
   return (
-    <ResponsiveContainer width="100%" height={300}>
+    <ResponsiveContainer width="100%" height="100%">
       <LineChart data={rows} margin={{ top: 8, right: 8, left: 4, bottom: 0 }}>
         <CartesianGrid stroke="#222d3c" strokeDasharray="3 6" vertical={false} />
         <XAxis
@@ -221,7 +132,7 @@ function RaceChart({ books, metric }) {
         {books.map((book, i) => (
           <Line
             key={book.name}
-            type="monotone"
+            type="linear"
             dataKey={book.name}
             stroke={colorFor(book.name)}
             strokeWidth={2}
@@ -233,91 +144,6 @@ function RaceChart({ books, metric }) {
         ))}
       </LineChart>
     </ResponsiveContainer>
-  );
-}
-
-function TargetsTable({ targets }) {
-  return (
-    <section className="card">
-      <table>
-        <caption>Targets today</caption>
-        <thead>
-          <tr>
-            <th>Book</th>
-            <th>Symbol</th>
-            <th>Stance</th>
-            <th className="num">Target weight</th>
-          </tr>
-        </thead>
-        <tbody>
-          {targets.map((t, i) => (
-            <tr key={i}>
-              <td>
-                <span
-                  className="dot"
-                  style={{ background: colorFor(t.strategy) }}
-                />
-                {t.strategy}
-              </td>
-              <td>{t.symbol}</td>
-              <td>
-                {t.signal === 1 ? (
-                  <span className="tag long">long</span>
-                ) : (
-                  <span className="tag flatpos">flat</span>
-                )}
-              </td>
-              <td className="num">{pct(t.weight)}</td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </section>
-  );
-}
-
-function TradesTable({ trades, refreshed }) {
-  return (
-    <section className="card">
-      {refreshed === false && (
-        <p role="status">Order status could not be refreshed. Showing the last saved update.</p>
-      )}
-      <table>
-        <caption>Broker orders (separate from simulated books)</caption>
-        <thead>
-          <tr>
-            <th>Date</th>
-            <th>Side</th>
-            <th>Symbol</th>
-            <th className="num">Filled / ordered</th>
-            <th className="num">Avg fill</th>
-            <th>Status</th>
-          </tr>
-        </thead>
-        <tbody>
-          {trades.length === 0 && (
-            <tr>
-              <td colSpan={6} className="flat">
-                No broker orders recorded. In dry-run mode, intended orders appear in
-                the executor's CloudWatch logs.
-              </td>
-            </tr>
-          )}
-          {trades.slice(0, 12).map((t, i) => (
-            <tr key={i}>
-              <td>{String(t.ts).slice(0, 10)}</td>
-              <td>
-                <span className={`tag ${t.side}`}>{t.side}</span>
-              </td>
-              <td>{t.symbol}</td>
-              <td className="num">{t.filled_qty ?? "—"} / {t.qty}</td>
-              <td className="num">{t.price ? usd(t.price) : "—"}</td>
-              <td>{t.status || "unknown"}</td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </section>
   );
 }
 
@@ -344,18 +170,18 @@ function rebaseToCommonStart(raw) {
     const upToStart = series.filter((p) => p.date <= start);
     if (!upToStart.length) return book;
     const anchor = upToStart[upToStart.length - 1];
-    const basePnl = anchor.cum_pnl || 0;
-    const baseRet = anchor.cum_ret || 0;
-    const reret = (r) => (1 + (r || 0)) / (1 + baseRet) - 1;
+    const pnl = v => Number.isFinite(v) && Number.isFinite(anchor.cum_pnl) ? v - anchor.cum_pnl : null;
+    const reret = r => Number.isFinite(r) && Number.isFinite(anchor.cum_ret) && anchor.cum_ret > -1
+      ? (1 + r) / (1 + anchor.cum_ret) - 1 : null;
     return {
       ...book,
-      cum_pnl: book.cum_pnl - basePnl,
+      cum_pnl: pnl(book.cum_pnl),
       cum_ret: reret(book.cum_ret),
       series: series
         .filter((p) => p.date >= start)
         .map((p) => ({
           ...p,
-          cum_pnl: p.cum_pnl - basePnl,
+          cum_pnl: pnl(p.cum_pnl),
           cum_ret: reret(p.cum_ret),
         })),
     };
@@ -368,130 +194,295 @@ function rebaseToCommonStart(raw) {
   };
 }
 
-export default function App() {
-  const { loading, data, sample, error } = useData();
+const qty = (value) => Number.isFinite(value)
+  ? value.toLocaleString("en-US", { maximumFractionDigits: 9 }) : "—";
+const tone = (value) => value > 0 ? "pos" : value < 0 ? "neg" : "";
+const label = (s) => s?.replaceAll("_", " ") || "Unavailable";
+function timeET(stamp) {
+  if (!Number.isFinite(Date.parse(stamp))) return "—";
+  return new Date(stamp).toLocaleString("en-US", {
+    timeZone: "America/New_York", month: "short", day: "numeric",
+    hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false,
+  });
+}
 
+function useData() {
+  const [state, setState] = useState({ loading: true });
+  useEffect(() => {
+    const controller = new AbortController();
+    let timer;
+    async function refresh() {
+      try {
+        const snapshot = await readSnapshot(window.location.search, fetch, controller.signal);
+        if (!controller.signal.aborted) setState({ ...snapshot, fetched: Date.now() });
+      } catch {
+        if (!controller.signal.aborted) setState(s => ({ ...s, loading: false, error: true }));
+      }
+      if (!controller.signal.aborted) timer = setTimeout(refresh, 60000);
+    }
+    refresh();
+    return () => { controller.abort(); clearTimeout(timer); };
+  }, []);
+  return state;
+}
+
+export function ChartMetric({ metric, onChange }) {
+  function arrow(event) {
+    if (!["ArrowLeft", "ArrowRight"].includes(event.key)) return;
+    const left = event.key === "ArrowLeft";
+    const next = left ? event.currentTarget.previousElementSibling : event.currentTarget.nextElementSibling;
+    if (!next) return;
+    event.preventDefault();
+    next.focus();
+    onChange(left ? "ret" : "usd");
+  }
+  return <div className="switch" role="group" aria-label="Chart metric">
+    <button aria-pressed={metric === "ret"} onClick={() => onChange("ret")} onKeyDown={arrow}>Return %</button>
+    <button aria-pressed={metric === "usd"} onClick={() => onChange("usd")} onKeyDown={arrow}>P&amp;L $</button>
+  </div>;
+}
+
+function Dot({ name }) {
+  return <span className={name === "buy_and_hold" ? "dot reference" : "dot"}
+    style={{ "--color": colorFor(name) }} aria-hidden="true" />;
+}
+
+function Comparison({ books, start, budget, display }) {
   const [metric, setMetric] = useState("ret");
-
-  const { books: levelled, start: commonStart, rebased } = useMemo(
-    () => data?.schema_version === 2
-      ? { books: data.strategies, start: data.start_date, rebased: false }
-      : rebaseToCommonStart(data?.strategies || []),
-    [data],
-  );
-  // Leaderboard order — best return first. Colours are keyed by book name, so
-  // reordering here never repaints a line.
-  const books = useMemo(() => byReturn(levelled), [levelled]);
-  const twins = useMemo(() => identicalBooks(books), [books]);
-  const displayName = (name) => books.find((b) => b.name === name)?.display || name;
-  return (
-    <div className="wrap">
-      <header className="masthead">
-        <div>
-          <div className="eyebrow">Serverless trading bot</div>
-          <h1 className="wordmark">
-            Paper Ledger
-            {sample && <span className="badge sample">sample data</span>}
-          </h1>
-        </div>
-        {data && (
-          <div className="meta">
-            Alpaca account equity <strong>{usd(data.account?.equity)}</strong>
-            <br />
-            as of {data.as_of} · published{" "}
-            {String(data.generated_at).slice(11, 16)}Z
-          </div>
-        )}
-      </header>
-
-      {loading && <div className="empty">Loading the ledger…</div>}
-      {error && <div className="card empty" role="status">Refresh failed. Any displayed figures are the last successful snapshot.</div>}
-
-      {!loading && !data && (
-        <div className="card empty">
-          <strong>No data published yet</strong>
-          The reporter Lambda writes data.json after the first market close.
-          Invoke it manually to publish now:&nbsp;
-          <code>aws lambda invoke --function-name &lt;ReporterFunctionName&gt; /dev/stdout</code>
-        </div>
-      )}
-
-      {!loading && data && (
-        <>
-          <div className="card comparison-note">
-            {data.schema_version === 2 ? <>
-              <strong>Simulated comparison · {usd(data.book_budget)} starting budget per book</strong>
-              <p>Returns include idle cash and {data.cost_bps} bps per side in modeled trading costs.
-              Orders and fills in Alpaca are separate. Buy &amp; hold is the dashed reference line.</p>
-              <div className="subline">Started {data.start_date} · refreshes every minute</div>
-            </> : <strong>Legacy comparison: percentages exclude idle cash. Awaiting the new experiment.</strong>}
-          </div>
-          <div className="books">
-            {books.map((book) => (
-              <BookCard
-                key={book.name}
-                book={book}
-                color={colorFor(book.name)}
-                twins={(twins[book.name] || []).map(displayName)}
-              />
-            ))}
-          </div>
-
-          <section className="card chart-card">
-            <div className="chart-head">
-              <div className="chart-title">
-                {metric === "usd" ? "Cumulative P&L" : "Cumulative return"}
-                {commonStart ? ` since ${commonStart}` : " since inception"}
-              </div>
-              <div className="chart-tools">
-                <div className="toggle" role="group" aria-label="Chart metric">
-                  <button
-                    type="button"
-                    className={metric === "ret" ? "on" : ""}
-                    aria-pressed={metric === "ret"}
-                    onClick={() => setMetric("ret")}
-                  >
-                    %
-                  </button>
-                  <button
-                    type="button"
-                    className={metric === "usd" ? "on" : ""}
-                    aria-pressed={metric === "usd"}
-                    onClick={() => setMetric("usd")}
-                  >
-                    $
-                  </button>
-                </div>
-                <Scoreline books={books} twins={twins} />
-              </div>
-            </div>
-            <RaceChart books={books} metric={metric} />
-            {/* Six lines is past the point where a reader can trace one back
-                to a card above, so identity is spelled out beside the plot. */}
-            <ul className="legend">
-              {books.map((book) => (
-                <li key={book.name}>
-                  <span
-                    className="swatch"
-                    style={{ background: colorFor(book.name) }}
-                  />
-                  {book.display}
-                </li>
-              ))}
-            </ul>
-          </section>
-
-          <div className="grid-2">
-            <TargetsTable targets={data.targets || []} />
-            <TradesTable trades={data.trades || []} refreshed={data.orders_refreshed} />
-          </div>
-
-          <footer>
-            Shadow books use fractional synthetic units and adjusted closes, with modeled costs.
-            They are not executed portfolios. The paper executor uses whole shares and broker fills.
-          </footer>
-        </>
-      )}
+  const twins = identicalBooks(books);
+  const benchmark = books.find(b => b.name === "buy_and_hold");
+  const { leaders, gap } = leaderGap(books, twins);
+  return <section className="panel" id="comparison">
+    <div className="head">
+      <div><h2>Simulated books</h2>
+        <p>{usd(budget)} starting equity per book · Since {start || "—"}</p></div>
+      <ChartMetric metric={metric} onChange={setMetric} />
     </div>
-  );
+    <div className="chart" aria-label={metric === "ret" ? "Cumulative return" : "Cumulative profit and loss"}>
+      <RaceChart books={books} metric={metric} />
+    </div>
+    <div className="lead">
+      {gap != null && gap > 0 && <span>{leaders.map(b => display(b.name)).join(" & ")} ahead by {percentagePoints(gap)}</span>}
+      {benchmark && <span><Dot name="buy_and_hold" />Dashed line · Buy &amp; hold</span>}
+    </div>
+    <div className="book-row labels">
+      <span>Book / holdings</span><span>Daily</span><span title="Cumulative return">Total</span><span>Cash</span>
+      <span>Drawdown</span><span>vs. benchmark</span>
+    </div>
+    {books.map(b => {
+      const { cash, drawdown, gap } = bookStats(b, benchmark);
+      const positions = Object.entries(b.positions || {});
+      return <details key={b.name} className="book">
+        <summary className="book-row">
+          <span className="book-title"><Dot name={b.name} />{display(b.name)}</span>
+          <span className={tone(b.day_ret)}>{pct(b.day_ret, true)}</span>
+          <strong className={tone(b.cum_ret)}>{pct(b.cum_ret, true)}</strong>
+          <span data-label="Cash">{pct(cash)}</span>
+          <span data-label="Drawdown">{pct(drawdown)}</span>
+          <span data-label="vs. benchmark">{percentagePoints(gap)}</span>
+        </summary>
+        <div className="expanded">
+          <p>Equity {usd(b.equity)} · Cash {usd(b.cash)} · Invested {usd(b.capital)} · P&amp;L {usd(b.cum_pnl, true)} · Daily costs {usd(b.costs)}</p>
+          {twins[b.name] && <p>Matching current holdings and published return history with {twins[b.name].map(display).join(", ")}.</p>}
+          <h3>Simulated units</h3>
+          {positions.length ? <div className="tiles">{positions.map(([symbol, amount]) =>
+            <div key={symbol}><b>{symbol}</b> {qty(amount)}</div>)}</div>
+            : <p>{b.positions ? "No open positions" : "Holdings unavailable"}</p>}
+        </div>
+      </details>;
+    })}
+    {!books.length && <p>No simulated books available.</p>}
+  </section>;
+}
+
+function Pager({ page, setPage, name }) {
+  return <div className="pager">
+    <span aria-live="polite">{page.count} {page.count === 1 ? name.slice(0, -1) : name} · Page {page.page} of {page.pages}</span>
+    <button disabled={page.page === 1} onClick={() => setPage(page.page - 1)}>Previous</button>
+    <button disabled={page.page === page.pages} onClick={() => setPage(page.page + 1)}>Next</button>
+  </div>;
+}
+
+function Exposure({ data, display }) {
+  const e = data.execution || {};
+  const [query, setQuery] = useState("");
+  const [index, setPage] = useState(1);
+  const rows = (e.symbols || []).filter(r => r.symbol.includes(query.trim().toUpperCase()));
+  const priority = { blocked: 1, deferred: 2, pending: 3, partially_filled: 3, unchanged: 8, filled: 7 };
+  rows.sort((a, b) => (priority[a.status] || 4) - (priority[b.status] || 4));
+  const page = pageOf(rows, index, 6);
+  return <section className="panel" id="account">
+    <div className="head">
+      <div><h2>Combined paper account</h2>
+        <p>Equity <strong>{usd(data.account?.equity)}</strong> · {label(e.status)} · {timeET(e.ts)} ET</p></div>
+      <input type="search" aria-label="Search exposure" placeholder="Find a ticker" value={query}
+        onChange={ev => { setQuery(ev.target.value); setPage(1); }} />
+    </div>
+    <p>Signed shares · Positive quantities are buys, negative quantities are sells. Expand a ticker to trace its allocation.</p>
+    <div className="exposure-row labels"><span>Symbol</span><span>Held</span><span>Target</span>
+      <span>Change</span><span>Filled</span><span>Residual</span><span>Status</span></div>
+    {page.rows.map(r => <details className="exposure" key={r.symbol}>
+      <summary className="exposure-row">
+        <b>{r.symbol}</b><span data-label="Held">{qty(r.held_qty)}</span>
+        <span data-label="Target">{qty(r.target_qty)}</span><span data-label="Change">{qty(r.proposed_qty)}</span>
+        <span data-label="Filled">{qty(r.filled_qty)}</span><span data-label="Residual">{qty(r.residual_qty)}</span>
+        <span className={"tag " + (r.status || "unknown")}>{label(r.status)}</span>
+      </summary>
+      <div className="expanded">
+        <strong>{r.reason || "Reason unavailable"}</strong>
+        <p>Input {timeET(data.input_at?.[r.symbol])} ET · Decision price {usd(r.decision_price)} · Buffered order {usd(r.buffered_usd)}
+          {r.risk_reducing && " · Risk reduction"}</p>
+        {r.lookup_attempts != null && <p>{r.lookup_attempts} lookups · {qty(r.age_seconds)} seconds since submission</p>}
+        <h3>Active books · Target weight and planned shares</h3>
+        <div className="tiles">{Object.entries(r.contributions || {}).map(([name, shares]) => {
+          const target = (data.targets || []).find(t => t.symbol === r.symbol && t.strategy === name);
+          return <div key={name}><span><Dot name={name} />{display(name)}</span>
+            <b>{pct(target?.weight)} · {qty(shares)}</b></div>;
+        })}</div>
+      </div>
+    </details>)}
+    {!rows.length && <p className="empty">{query ? "No matching exposure" : e.reason || "Exposure unavailable"}</p>}
+    {!!rows.length && <Pager page={page} setPage={setPage} name="symbols" />}
+  </section>;
+}
+
+function Orders({ trades, refreshed }) {
+  const [index, setPage] = useState(1);
+  const page = pageOf(trades || [], index);
+  return <section className="panel" id="orders">
+    <h2>Broker orders</h2><p>Order refresh {timeET(refreshed)} ET · Combined paper account</p>
+    <div className="scroll" tabIndex={0} role="region" aria-label="Paper order history">
+      <table><thead><tr><th>Symbol</th><th>Side</th><th>Status</th><th>Filled / ordered</th>
+        <th>Average fill</th><th>Decision price</th><th>Submitted ET</th></tr></thead>
+        <tbody>{page.rows.map((t, i) => <tr key={i}><td data-label="Symbol">{t.symbol}</td><td data-label="Side">{t.side}</td>
+          <td data-label="Status">{label(t.status)}</td>
+          <td data-label="Filled / ordered">{qty(t.filled_qty)} / {qty(t.qty)}</td>
+          <td data-label="Average fill">{usd(t.price)}</td>
+          <td data-label="Decision price">{usd(t.decision_price)}</td>
+          <td data-label="Submitted ET">{timeET(t.ts)}</td></tr>)}</tbody>
+      </table>
+    </div>
+    {!page.count && <p className="empty">{trades ? "No broker orders recorded" : "Order history unavailable"}</p>}
+    {page.pages > 1 && <Pager page={page} setPage={setPage} name="orders" />}
+  </section>;
+}
+
+function Targets({ data, books, display }) {
+  const rows = data.targets || [];
+  const [view, setView] = useState(defaultView(rows));
+  const [query, setQuery] = useState("");
+  const [book, setBook] = useState("");
+  const [index, setPage] = useState(1);
+  const apply = setter => ev => { setter(ev.target.value); setPage(1); };
+  const page = pageOf(filterTargets(rows, view, query, book), index);
+  return <section className="panel" id="targets">
+    <div className="head"><div><h2>{view[0].toUpperCase() + view.slice(1)} targets</h2>
+      <p>Decision weights · {data.prior_target_date ? "Compared with " + data.prior_target_date : "Prior weights unavailable"}</p></div>
+      <div className="filters">
+        <input type="search" aria-label="Search targets" placeholder="Find a ticker" value={query} onChange={apply(setQuery)} />
+        <select aria-label="Filter by book" value={book} onChange={apply(setBook)}>
+          <option value="">All books</option>
+          {books.map(b => <option key={b.name} value={b.name}>{display(b.name)}</option>)}
+        </select>
+        <select aria-label="Target view" value={view} onChange={apply(setView)}>
+          {defaultView(rows) === "changed" && <option value="changed">Changed</option>}
+          <option value="active">Active</option>
+          <option value="all">All targets</option>
+        </select>
+      </div>
+    </div>
+    <div className="scroll" tabIndex={0} role="region" aria-label="Decision weights">
+      <table><thead><tr><th>Symbol</th><th>Book</th><th>Weight</th><th>Previous</th><th>Signal price</th></tr></thead>
+        <tbody>{page.rows.map(t => <tr key={t.strategy + t.symbol}>
+          <td data-label="Symbol">{t.symbol}</td><td data-label="Book"><Dot name={t.strategy} />{display(t.strategy)}</td>
+          <td data-label="Weight">{pct(t.weight)}</td>
+          <td data-label="Previous">{pct(t.previous_weight)}</td>
+          <td data-label="Signal price">{usd(t.price)}</td>
+        </tr>)}</tbody>
+      </table>
+    </div>
+    {!page.count && <p className="empty">{data.no_trade ? "No decision for this session" : "No matching targets"}</p>}
+    <Pager page={page} setPage={setPage} name="targets" />
+  </section>;
+}
+
+function Notices({ data, sample, error }) {
+  const e = data.execution || {};
+  const stale = freshness(data, sample ? Date.parse(data.generated_at) : Date.now());
+  const rejected = (e.symbols || []).filter(row => row.status === "rejected").map(row => row.symbol);
+  const notices = [
+    error && "Refresh failed · Showing the last available snapshot",
+    stale.publication && "Publication overdue",
+    stale.orders && "Order refresh stale",
+    stale.publication == null && "Publication deadline unavailable",
+    stale.orders == null && "Order freshness unavailable",
+    data.missing_batch && "Missing signal batch",
+    data.no_trade && "No trade · Prior holdings revalued",
+    data.missing_sessions?.length > 0 && "Missed decisions · " + data.missing_sessions.join(", "),
+    data.missing_inputs?.length > 0 && "Missing inputs · " + data.missing_inputs.join(", "),
+    data.held_from && "Weights and signal prices carried from " + data.held_from +
+      (data.held_decision_at ? " · Original decision " + timeET(data.held_decision_at) + " ET" : ""),
+    !data.held_from && data.prior_close_symbols?.length > 0 &&
+      "Using prior close for " + data.prior_close_symbols.length + " symbols",
+    Object.keys(data.dropped_history_dates || {}).length > 0 &&
+      "Omitted sessions can change signals for other stocks, including RSI and ML rankings",
+    ...Object.entries(data.verified_closes || {}).map(([day, symbols]) =>
+      "Verified valuation close · " + day + " · " + symbols.join(", ")),
+    ...Object.entries(data.dropped_history_dates || {}).map(([day, symbols]) =>
+      "Signal history omitted " + day + " for all books · Missing bars for " + symbols.join(", ")),
+    data.late_symbols?.length > 0 && "Late bars · " + data.late_symbols.join(", "),
+    e.dry_run && "Dry run · No submissions",
+    e.status === "unavailable" && "Execution record unavailable",
+    e.status === "skipped" && "Execution skipped · " + (e.reason || "Reason unavailable"),
+    e.latest_attempt?.status === "skipped" && "Later attempt skipped · " + (e.latest_attempt.reason || "Reason unavailable"),
+    e.latest_attempt?.status === "preview" && "Later dry run · Showing the paper attempt",
+    rejected.length > 0 && "Rejected orders · " + rejected.join(", "),
+    e.blocked_exits === null && "Blocked exit status unavailable",
+    e.blocked_exits?.length > 0 && "Blocked exits · " + e.blocked_exits.join(", "),
+    e.unresolved_submissions > 0 && "Unconfirmed submissions · " + e.unresolved_submissions,
+  ].filter(Boolean);
+  return notices.length ? <div className="notices" role="status">
+    {notices.map(note => <span key={note}>{note}</span>)}</div> : null;
+}
+
+export function Ledger({ data, sample = false, error = false, fetched }) {
+  const legacy = !(data.schema_version >= 2);
+  const raw = data.strategies || [];
+  const common = legacy ? rebaseToCommonStart(raw) : { books: raw, start: data.start_date };
+  const books = byReturn(common.books);
+  const display = name => books.find(b => b.name === name)?.display || name || "Unknown";
+  return <main className="wrap">
+    <header className="head">
+      <div>
+        <div className="brand"><svg viewBox="0 0 32 32" fill="none" aria-hidden="true">
+          <rect x="1" y="1" width="30" height="30" rx="7" stroke="currentColor" />
+          <path d="M7 22V16M13 22V9M19 22V13M25 22V6" stroke="currentColor" strokeWidth="3" />
+        </svg><h1>Paper Ledger</h1>{sample && <span className="badge">Sample data</span>}</div>
+        <p>{legacy ? "Legacy comparison" : data.experiment_id} {sample && "· Fictional prices, allocations and fills"}</p>
+      </div>
+      <div className="dates">
+        <strong>Snapshot {data.as_of || "—"}</strong>
+        <p>Published {timeET(data.generated_at)} ET · Fetched {timeET(fetched ? new Date(fetched).toISOString() : null)} ET</p>
+      </div>
+    </header>
+    <nav><a href="#comparison">Comparison</a><a href="#account">Exposure</a>
+      <a href="#orders">Orders</a><a href="#targets">Targets</a></nav>
+    <Notices data={data} sample={sample} error={error} />
+    <Comparison books={books} display={display} start={common.start} budget={data.book_budget} />
+    <div className="timing">{[["Latest input", data.latest_input_at], ["Cutoff", data.cutoff],
+      [data.held_from ? "Hold recorded" : "Decision", data.decision_at], ["Earliest fill", data.earliest_fill]].map(([title, time]) =>
+      <div key={title}><span>{title} · ET</span><strong>{timeET(time)}</strong></div>)}</div>
+    <Exposure key={"exposure" + data.as_of} data={data} display={display} />
+    <Orders trades={data.trades} refreshed={data.orders_refreshed_at} />
+    <Targets key={"targets" + data.as_of} data={data} books={books} display={display} />
+    <footer>Simulated books use fractional units, adjusted closes and modeled costs. Seven active books contribute to one paper account.
+      Buy &amp; hold is a reference only. Broker orders use fractional shares where permitted. A dash indicates unavailable data.</footer>
+  </main>;
+}
+
+export default function App() {
+  const state = useData();
+  return state.data ? <Ledger {...state} /> : <main className="wrap"><h1>Paper Ledger</h1>
+    <p role="status">{state.loading ? "Loading snapshot…" : "Refresh failed. No snapshot available. Retrying in one minute."}</p>
+  </main>;
 }

@@ -18,6 +18,7 @@ import pandas as pd
 
 from backtest import run_backtest, summarize
 from data_loader import load_prices
+from research_manifest import strategy_settings, write_manifest
 from strategies import (
     BollingerReversion,
     DipBuyer,
@@ -104,6 +105,9 @@ def main() -> None:
     S["MEAN"] = S.mean(axis=1)
     print("\n=== Sharpe: strategy x asset ===")
     print(S.round(2).to_string())
+    write_manifest(args.outdir, assets, args.cost_bps, vars(args), filename="matrix_manifest.json",
+                   calendar_policy="individual dated series, common dates within each asset",
+                   lineup={label: strategy_settings(make()) for label, make in LINEUP})
     S.to_csv(f"{args.outdir}/matrix_sharpe.csv")
     E.to_csv(f"{args.outdir}/matrix_excess_cagr.csv")
 

@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import sys
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -19,9 +20,63 @@ import reporter_handler
 import executor_handler
 
 
+def seed_position(table, scope, symbol, shares, reference, **kwargs):
+    """Create verified holdings for fake broker fixtures."""
+    owner = exp.acquire_executor(table)
+    try:
+        previous = state._get(table, f"HOLD#{scope}", f"ADJUST#{reference}")
+        before = previous["before"] if previous else state.positions(table, scope).get(symbol, 0)
+        return state.adjust(table, scope, symbol, shares, reference, owner=owner, operator="fixture",
+                            before=before, broker_qty=before + Decimal(str(shares)), **kwargs)
+    finally:
+        exp.release_executor(table, owner)
+
+
+def legacy_order(table, symbol: str, side: str, qty,
+                 order: dict, ts: str, price: float = 0.0) -> None:
+    """Store the latest observation of a broker order, keyed by its stable ID.
+
+    `qty` may be fractional: remainders from stock dividends are sold as such.
+    """
+    table.put_item(Item={
+        "pk": f"ORDER#{order['id']}", "sk": "latest",
+        "submitted_at": str(order.get("submitted_at") or ts),
+        "updated_at": dt.datetime.now(dt.timezone.utc).isoformat(),
+        "symbol": symbol, "side": side, "qty": Decimal(str(qty)),
+        "price": Decimal(str(round(price, 4))),
+        "order_id": str(order.get("id", "")),
+        "status": str(order.get("status", "")),
+        "client_order_id": str(order.get("client_order_id", "")),
+        "filled_qty": Decimal(str(order.get("filled_qty") or 0)),
+        "filled_avg_price": Decimal(str(order.get("filled_avg_price") or 0)),
+    })
+
+
 class Table:
     def __init__(self):
         self.items = {}
+        self.name = "offline-state"
+        self.meta = SimpleNamespace(client=self)
+
+    def transact_write_items(self, TransactItems):
+        # Test both the lease and absent WORK or LEDGER at commit.
+        lease, guard, *inserts = TransactItems
+        check = lease["ConditionCheck"]
+        lock = self.get_item(Key=check["Key"]).get("Item", {})
+        expected = check["ExpressionAttributeValues"]
+        if (lock.get("owner") != expected[":owner"] or lock.get("expires", 0) <= expected[":now"]
+                or self.get_item(Key=guard["ConditionCheck"]["Key"])):
+            raise RuntimeError("transaction canceled")
+        puts = {(op["Put"]["Item"]["pk"], op["Put"]["Item"]["sk"]): op["Put"] for op in inserts}
+        if len(puts) != len(inserts):
+            raise RuntimeError("transaction collision")
+        for key, put in puts.items():
+            # Either the key is new, or it still holds the reviewed payload.
+            expected = put.get("ExpressionAttributeValues", {}).get(":old")
+            if self.items.get(key, {}).get("payload") != expected or (expected is None and key in self.items):
+                raise RuntimeError("transaction collision")
+        for key, put in puts.items():
+            self.items[key] = copy.deepcopy(put["Item"])
 
     def get_item(self, Key, **kwargs):
         item = self.items.get((Key["pk"], Key["sk"]))
@@ -37,19 +92,48 @@ class Table:
 
     def delete_item(self, Key, **kwargs):
         key = (Key["pk"], Key["sk"])
-        if kwargs.get("ConditionExpression") and self.items.get(key, {}).get("owner") != kwargs["ExpressionAttributeValues"][":owner"]:
-            raise ClientError({"Error": {"Code": "ConditionalCheckFailedException"}}, "DeleteItem")
+        if kwargs.get("ConditionExpression"):
+            values = kwargs["ExpressionAttributeValues"]
+            field, parameter = ("owner", ":owner") if ":owner" in values else ("client_order_id", ":client")
+            if self.items.get(key, {}).get(field) != values[parameter]:
+                raise ClientError({"Error": {"Code": "ConditionalCheckFailedException"}}, "DeleteItem")
         self.items.pop(key, None)
 
     def scan(self, **kwargs):
         return {"Items": copy.deepcopy(list(self.items.values()))}
 
     def query(self, KeyConditionExpression, **kwargs):
-        partition = KeyConditionExpression.get_expression()["values"][1]
-        return {"Items": [copy.deepcopy(v) for (pk, sk), v in sorted(self.items.items()) if pk == partition]}
+        expr = KeyConditionExpression.get_expression()
+        before = prefix = None
+        if expr["operator"] == "AND":
+            eq, lt = expr["values"]
+            expr = eq.get_expression()
+            if lt.get_expression()["operator"] == "begins_with":
+                prefix = lt.get_expression()["values"][1]
+            else:
+                before = lt.get_expression()["values"][1]
+        partition = expr["values"][1]
+        keys = sorted((pk, sk) for pk, sk in self.items if pk == partition
+                      and (not before or sk < before) and (not prefix or sk.startswith(prefix)))
+        if not kwargs.get("ScanIndexForward", True):
+            keys.reverse()
+        if kwargs.get("ExclusiveStartKey"):
+            last = kwargs["ExclusiveStartKey"]
+            keys = keys[keys.index((last["pk"], last["sk"])) + 1:]
+        limit = min(kwargs.get("Limit", len(keys)), getattr(self, "page_size", len(keys)))
+        page = {"Items": [copy.deepcopy(self.items[k]) for k in keys[:limit]]}
+        if len(keys) > limit:
+            page["LastEvaluatedKey"] = dict(pk=partition, sk=keys[limit-1][1])
+        return page
+
+
+def local(hm):
+    return dt.datetime.fromisoformat(f"{exp.today()}T{hm}").replace(tzinfo=exp.NY)
 
 
 class Broker:
+    trading_base = executor_handler.PAPER_ENDPOINT
+
     def __init__(self):
         dates = pd.bdate_range(end="2026-08-11", periods=325)
         self.bars = {s: [{"t": str(d.date())+"T04:00:00Z", "c": 10+i*.03} for i, d in enumerate(dates)]
@@ -70,13 +154,16 @@ class Broker:
         return {"is_open": self.open}
 
     def account(self):
-        return dict(status="ACTIVE", cash=str(self.cash), equity="100000")
+        return dict(id="paper-fixture", status="ACTIVE", cash=str(self.cash), equity="100000")
 
     def positions(self):
         return [dict(symbol=s, qty=str(q)) for s, q in self.pos.items() if q]
 
+    def trade_at(self, symbol, start, end):
+        return None  # no historical fixture unless the test explicitly supplies one
+
     def latest_trade(self, symbol):
-        return dict(p=20, t=dt.datetime.now(dt.timezone.utc).isoformat())
+        return dict(p=20, t=exp.now().isoformat())
 
     def latest_trades(self, symbols):
         # Built on latest_trade, so tests that patch it still shape every price.
@@ -94,14 +181,16 @@ class Broker:
     def order_by_client_id(self, client_id):
         return next((o for o in self.orders if o["client_order_id"] == client_id), None)
 
-    def submit_order(self, symbol, qty, side, client_order_id):
+    def submit_order(self, symbol, qty, side, client_order_id, *, before_send=None):
+        if before_send:
+            before_send()
         if self.order_by_client_id(client_order_id):
             raise ValueError("duplicate client id")
         filled = qty if self.fill == "filled" else 1 if self.fill == "partially_filled" else 0
         self.pos[symbol] = self.pos.get(symbol, 0) + (filled if side == "buy" else -filled)
         order = dict(id=f"o{len(self.orders)}", symbol=symbol, qty=qty, side=side, status=self.fill,
                      filled_qty=filled, filled_avg_price="20" if filled else None,
-                     client_order_id=client_order_id, submitted_at=dt.datetime.now(dt.timezone.utc).isoformat())
+                     client_order_id=client_order_id, submitted_at=exp.now().isoformat())
         self.orders.append(order)
         if self.error_after_submit:
             self.error_after_submit = False
@@ -115,7 +204,8 @@ class PipelineTests(unittest.TestCase):
         self.patches = [patch.dict(os.environ, {"BOOK_BUDGET_USD": "12000", "COST_BPS": "5", "EXPERIMENT_ID": "test", "DRY_RUN": "true", "MAX_ORDER_USD": "100000", "DASHBOARD_BUCKET": "fake"}),
                         patch.object(runtime, "_table", self.table), patch.object(runtime, "_alpaca", self.broker),
                         patch.object(runtime, "get_watchlist", return_value=["A", "B", "C", "D"]),
-                        patch.object(exp, "today", return_value="2026-08-10")]
+                        patch.object(exp, "today", return_value="2026-08-10"),
+                        patch.object(exp, "now", side_effect=lambda: local("17:15"))]
         for p in self.patches:
             p.start()
             self.addCleanup(p.stop)
@@ -128,14 +218,20 @@ class PipelineTests(unittest.TestCase):
         self.addCleanup(p.stop)
 
     @property
+    def scope(self):
+        return state.scope(self.broker.account())
+
+    @property
     def books(self):
         return len(runtime.get_lineup())  # every strategy book, buy-and-hold included
 
     def signal(self):
-        return signal_handler.lambda_handler({}, None)
+        with patch.object(exp, "now", return_value=local("15:40")):
+            return signal_handler.lambda_handler({}, None)
 
     def execute(self):
-        return executor_handler.lambda_handler({}, None)
+        with patch.object(exp, "now", return_value=local("15:45")):
+            return executor_handler.lambda_handler({}, None)
 
     def test_all_books_atomic_publish_and_no_rewrite(self):
         first = self.signal()
@@ -151,7 +247,7 @@ class PipelineTests(unittest.TestCase):
         self.assertIn("no complete batch", self.execute()["skipped"])
 
     def test_ledger_preserves_legacy_and_reruns(self):
-        state.put_snap(self.table, "tsmom_126", "2026-08-01", {}, {}, 0, 500)
+        self.table.put_item(Item=dict(pk="SNAP#tsmom_126", sk="2026-08-01", cum_pnl=500))
         self.signal()
         reporter_handler.lambda_handler({}, None)
         original = exp.get(self.table, "LEDGER", exp.today())
@@ -163,7 +259,7 @@ class PipelineTests(unittest.TestCase):
         reporter_handler.lambda_handler({}, None)
         self.assertEqual(original, exp.get(self.table, "LEDGER", exp.today()))
         self.assertEqual(len(state.get_snaps(self.table, "tsmom_126")), 1)
-        self.assertEqual(json.loads(self.objects["data.json"])["schema_version"], 2)
+        self.assertEqual(json.loads(self.objects["data.json"])["schema_version"], 3)
 
     def test_missing_close_and_missing_session_fail_without_writes(self):
         self.signal()
@@ -199,9 +295,7 @@ class PipelineTests(unittest.TestCase):
             self.assertGreater(count, 0)
             self.assertIn("open orders", self.execute()["skipped"])
             self.assertEqual(len(self.broker.orders), count)
-        for key, item in self.table.items.items():
-            if key[0].startswith("BOTPOS#"):
-                self.assertEqual(item["shares"], 1)
+        self.assertEqual(state.positions(self.table, self.scope), self.broker.pos)
 
     def test_rejected_order_not_retried_with_new_id(self):
         self.signal()
@@ -211,7 +305,7 @@ class PipelineTests(unittest.TestCase):
             count = len(self.broker.orders)
             self.execute()
             self.assertEqual(count, len(self.broker.orders))
-        self.assertFalse(any(k[0].startswith("BOTPOS#") for k in self.table.items))
+        self.assertFalse(state.positions(self.table, self.scope))
 
     def test_uncertain_response_lookup_prevents_duplicate(self):
         self.signal()
@@ -222,7 +316,7 @@ class PipelineTests(unittest.TestCase):
             self.execute()
             ids = [o["client_order_id"] for o in self.broker.orders]
             self.assertEqual(len(ids), len(set(ids)))
-            self.assertEqual(len(state.get_trades(self.table)), len(self.broker.orders))
+            self.assertEqual(len(state.get_trades(self.table, scope=self.scope)), len(self.broker.orders))
 
     def test_insufficient_cash_and_changed_watchlist_block(self):
         self.signal()
@@ -239,7 +333,7 @@ class PipelineTests(unittest.TestCase):
         run["ts"] = "2020-01-01T00:00:00+00:00"
         self.table.items[key]["payload"] = json.dumps(run)
         self.broker.pos["A"] = 10
-        state.put_bot_position(self.table, "A", 10, run["ts"])
+        seed_position(self.table, self.scope, "A", 10, "initial")
         self.assertIn("stale", self.execute()["skipped"])
         self.assertFalse(self.broker.orders)
 
@@ -271,7 +365,7 @@ class PipelineTests(unittest.TestCase):
         self.assertEqual(len(data["trades"]), count)
         self.assertTrue(all(t["status"] == "filled" and t["filled_qty"] == t["qty"] and t["price"] == 20.15 for t in data["trades"]))
         self.assertEqual(len(self.broker.orders), count)
-        self.assertFalse(state.pending_trades(self.table))
+        self.assertFalse(state.pending_trades(self.table, self.scope))
 
     def test_reporter_respects_executor_lease(self):
         self.signal()
@@ -314,7 +408,7 @@ class PipelineTests(unittest.TestCase):
                     self.broker.pos = {symbol: 10}
                     self.assertIn("unmanaged", self.execute()["skipped"])
         self.assertFalse(self.broker.orders)
-        self.assertFalse(state.get_bot_symbols(self.table))
+        self.assertFalse(state.positions(self.table, self.scope))
 
     def test_live_endpoint_and_stale_quotes_block_orders(self):
         self.signal()
@@ -330,7 +424,7 @@ class PipelineTests(unittest.TestCase):
         self.signal()
         self.broker.pos = {"A": 2000}
         self.broker.cash = 1
-        state.put_bot_position(self.table, "A", 2000, "2026-08-10")
+        seed_position(self.table, self.scope, "A", 2000, "initial")
         with patch.dict(os.environ, {"DRY_RUN": "false"}):
             result = self.execute()
         self.assertTrue(self.broker.orders)
@@ -348,10 +442,10 @@ class PipelineTests(unittest.TestCase):
     def test_broker_timestamp_revision_does_not_duplicate_order(self):
         order = dict(id="stable-id", status="pending_new", qty="10", filled_qty="0",
                      submitted_at="2026-08-10T19:45:00.123000Z")
-        state.record_trade(self.table, "A", "buy", 10, order, order["submitted_at"])
+        legacy_order(self.table, "A", "buy", 10, order, order["submitted_at"])
         order.update(status="filled", filled_qty="10", filled_avg_price="20.1",
                      submitted_at="2026-08-10T19:45:00.124567Z")
-        state.record_trade(self.table, "A", "buy", 10, order, order["submitted_at"])
+        legacy_order(self.table, "A", "buy", 10, order, order["submitted_at"])
         trades = state.get_trades(self.table)
         self.assertEqual(len(trades), 1)
         self.assertEqual(trades[0]["status"], "filled")
@@ -372,7 +466,7 @@ class PipelineTests(unittest.TestCase):
         self.assertEqual(len(self.table.items), 2)
         # A new observation uses a stable key and supersedes legacy copies.
         order = dict(id="stable-id", status="filled", filled_qty=10, filled_avg_price="20.1")
-        state.record_trade(self.table, "A", "buy", 10, order, filled["sk"])
+        legacy_order(self.table, "A", "buy", 10, order, filled["sk"])
         self.assertEqual(len(state.get_trades(self.table)), 1)
         self.assertEqual(len(self.table.items), 3)
 
@@ -423,7 +517,7 @@ class PipelineTests(unittest.TestCase):
                                    for b in runs], "precondition: same signals both days")
                 with patch.object(self.broker, "latest_trade",
                                   return_value={"p": day_two_price,
-                                                "t": dt.datetime.now(dt.timezone.utc).isoformat()}):
+                                                "t": local("15:45").isoformat()}):
                     self.execute()
         return self.broker.orders[day_one_orders:]
 
@@ -445,7 +539,8 @@ class PipelineTests(unittest.TestCase):
     def _hold_with_stock_dividend(self):
         # SCCO, November 2026: 10 shares plus a 1.06% stock dividend = 10.106.
         self.broker.pos = {"A": Decimal("10.106")}
-        state.put_bot_position(self.table, "A", 10, "2026-08-07")
+        seed_position(self.table, self.scope, "A", 10, "initial")
+        seed_position(self.table, self.scope, "A", ".106", "stock-dividend", reason="corporate_action")
 
     def test_stock_dividend_fraction_trades_to_its_fractional_target(self):
         self.signal()
@@ -453,7 +548,7 @@ class PipelineTests(unittest.TestCase):
         with patch.dict(os.environ, {"DRY_RUN": "false"}), self._fractionable(True):
             result = self.execute()  # before November 23 this raised on the fraction
         self.assertNotIn("skipped", result)
-        plan = exp.get(self.table, "PLAN", exp.today())
+        plan = exp.get(self.table, executor_handler.plan_kind(self.scope, False), exp.today())
         self.assertAlmostEqual(float(self.broker.pos["A"]), plan["desired"]["A"], places=4)
         json.dumps(result)  # fractional quantities must still serialise for the log
 
@@ -462,7 +557,7 @@ class PipelineTests(unittest.TestCase):
         priced = self.broker.latest_trade
         with patch.dict(os.environ, {"DRY_RUN": "false"}), self._fractionable(True),                 patch.object(self.broker, "latest_trade", side_effect=lambda s: dict(priced(s), p=900)):
             self.execute()
-        plan = exp.get(self.table, "PLAN", exp.today())
+        plan = exp.get(self.table, executor_handler.plan_kind(self.scope, False), exp.today())
         lot = plan["lots"]["tsmom_126"]["A"]
         self.assertAlmostEqual(lot["shares"], 12000 * lot["weight"] / 900, places=3)
         self.assertNotEqual(lot["shares"], int(lot["shares"]))  # a whole-share plan would round it
@@ -476,9 +571,13 @@ class PipelineTests(unittest.TestCase):
         # A held $2 above target (skipped); B held but no longer wanted (must close).
         self.broker.pos = {"A": Decimal(str(desired["A"] + 0.1)), "B": Decimal("0.0004")}
         for s in ("A", "B"):
-            state.put_bot_position(self.table, s, self.broker.pos[s], "2026-08-07")
-        with patch.object(executor_handler, "size_lots", return_value={
-                "tsmom_126": {"A": {"weight": 0.25, "shares": desired["A"]}}}),                 patch.dict(os.environ, {"DRY_RUN": "false"}), self._fractionable(True):
+            seed_position(self.table, self.scope, s, self.broker.pos[s], "initial-" + s)
+        # Represent an actual zero target, not an omitted positive contributor.
+        run = exp.get(self.table, "RUN", exp.today())
+        for book in run["books"].values():
+            book["weights"]["B"] = 0
+        self.table.items[("RUN#test", exp.today())]["payload"] = json.dumps(run)
+        with patch.dict(os.environ, {"DRY_RUN": "false"}), self._fractionable(True):
             self.execute()
         by_symbol = {o["symbol"]: o for o in self.broker.orders}
         self.assertNotIn("A", by_symbol)
@@ -494,13 +593,13 @@ class PipelineTests(unittest.TestCase):
         self.assertFalse(any(o["qty"] != int(o["qty"]) for o in self.broker.orders))
         self.assertTrue(self.broker.orders)
 
-    def test_sub_share_remainder_is_not_an_unmanaged_position(self):
+    def test_unexplained_sub_share_is_quarantined(self):
         self.signal()
         self.broker.pos = {"OUTSIDE": Decimal("0.5")}
         with patch.dict(os.environ, {"DRY_RUN": "false"}):
             result = self.execute()
-        self.assertNotIn("skipped", result)
-        self.assertNotIn("OUTSIDE", {o["symbol"] for o in self.broker.orders})
+        self.assertIn("unmanaged", result["skipped"])
+        self.assertFalse(self.broker.orders)
 
     # ---- signals decide on today's price near the close
 
@@ -552,7 +651,7 @@ class PipelineTests(unittest.TestCase):
         self.signal()
         old = dict(id="old-account", status="filled", qty="5", filled_qty="5", filled_avg_price="10",
                    submitted_at="2026-07-01T19:45:00Z")
-        state.record_trade(self.table, "A", "buy", 5, old, old["submitted_at"])
+        legacy_order(self.table, "A", "buy", 5, old, old["submitted_at"])
         reporter_handler.lambda_handler({}, None)
         trades = json.loads(self.objects["data.json"])["trades"]
         self.assertFalse(any(t["ts"].startswith("2026-07-01") for t in trades))

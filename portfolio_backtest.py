@@ -12,11 +12,17 @@ import pandas as pd
 sys.path.insert(0, str(Path(__file__).parent / "aws" / "src"))
 from shared.portfolio import advance, weights_for
 from data_loader import load_prices
-from strategies import REGISTRY
+from research_manifest import strategy_settings, write_manifest
+from strategies import FEATURE_VERSION, REGISTRY
 
 
 def run_portfolio(prices, strategy, budget=12000, cost_bps=5, start=None):
-    close = pd.concat({s: px["close"] for s, px in prices.items()}, axis=1).dropna().sort_index()
+    if not prices or any(px.empty or not px.index.is_unique for px in prices.values()):
+        raise ValueError("invalid price history")
+    inception = max(px.index.min() for px in prices.values())
+    close = pd.concat({s: px["close"] for s, px in prices.items()}, axis=1).sort_index().loc[inception:]
+    if close.isna().any().any() or (close == float("inf")).any().any():
+        raise ValueError("missing or invalid close after common inception")
     if close.empty or not close.index.is_unique or (close <= 0).any().any():
         raise ValueError("invalid aligned price history")
     frames = {s: close[[s]].rename(columns={s: "close"}) for s in close}
@@ -61,16 +67,28 @@ def main():
         parser.error("provide --csv or --symbols")
     out = Path(args.outdir)
     out.mkdir(parents=True, exist_ok=True)
+    comparisons = {}
+    feature_version = FEATURE_VERSION
     for key in dict.fromkeys([args.strategy, "buyhold"]):
         strategy = REGISTRY[key]()
         result = run_portfolio(assets, strategy, args.budget, args.cost_bps, args.eval_start)
         path = out / f"portfolio_{strategy.name}.csv"
         result.to_csv(path)
+        settings = strategy_settings(strategy)
+        if key == args.strategy:
+            feature_version = settings.get("feature_version", FEATURE_VERSION)
+        comparisons[strategy.name] = dict(settings=settings,
+                                          first=str(result.index[0]), last=str(result.index[-1]),
+                                          sessions=len(result), gross_turnover=result.turnover.sum(),
+                                          costs_usd=result.costs.sum())
         returns = result.day_ret
         sharpe = returns.mean() / returns.std() * 252**0.5 if returns.std() else float("nan")
         drawdown = (result.equity / result.equity.cummax().clip(lower=args.budget) - 1).min()
         print(f"{strategy.name}: return={result.cum_ret.iloc[-1]:.2%}, "
-              f"Sharpe={sharpe:.2f}, maxDD={drawdown:.2%}; {path}")
+              f"Sharpe={sharpe:.2f}, maxDD={drawdown:.2%}, "
+              f"turnover={result.turnover.sum():.3f}, costs=${result.costs.sum():.2f}; {path}")
+    write_manifest(out, assets, args.cost_bps, vars(args),
+                   comparisons=comparisons, feature_version=feature_version)
 
 
 if __name__ == "__main__":

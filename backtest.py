@@ -1,15 +1,8 @@
-"""Vectorized daily backtest engine + CLI.
+"""Cash-inclusive single-asset research using the shared valuation engine.
 
-Design decisions worth knowing (and explaining in interviews):
-
-1. No lookahead: a signal computed from day t's close is only traded into
-   on day t+1 (`signals.shift(1)`), so it earns day t+1's return at the
-   earliest. Skipping this shift is the most common way backtests lie.
-2. Costs: every position change is charged `cost_bps` basis points to
-   approximate slippage/spread. Alpaca is commission-free, but fills
-   aren't (5 bps default is deliberately conservative).
-3. Benchmark: every run is compared against buy-and-hold of the same
-   asset. A strategy that can't beat doing nothing isn't a strategy.
+A signal computed at close t may rebalance at close t+1. Only holdings
+already in place earn the intervening move. Buy and hold enters at the
+same first eligible close and pays the same one-way costs.
 
 Usage:
     python backtest.py --csv data/orcl-1995-2014.txt --strategy sma
@@ -27,7 +20,9 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 
+from aws.src.shared.portfolio import advance
 from data_loader import load_prices
+from research_manifest import strategy_settings, write_manifest
 from strategies import REGISTRY
 
 TRADING_DAYS = 252
@@ -37,28 +32,31 @@ TRADING_DAYS = 252
 def run_backtest(prices: pd.DataFrame, strategy, cost_bps: float = 5.0) -> pd.DataFrame:
     if getattr(strategy, "cross_sectional", False):
         raise ValueError("Use portfolio_backtest.py for cross-sectional strategies and a multi-asset universe")
-    signal = strategy.signals(prices).fillna(0).astype(float)
-    position = signal.shift(1).fillna(0.0)  # trade the day AFTER the signal
-    asset_ret = prices["close"].pct_change().fillna(0.0)
-    turnover = position.diff().abs().fillna(position.iloc[0])
-    strat_ret = position * asset_ret - turnover * (cost_bps / 1e4)
-
-    res = pd.DataFrame(
-        {
-            "close": prices["close"],
-            "position": position,
-            "asset_ret": asset_ret,
-            "strat_ret": strat_ret,
-        }
-    )
-    res["equity"] = (1 + res["strat_ret"]).cumprod()
-    res["bh_equity"] = (1 + res["asset_ret"]).cumprod()
-    return res
+    close = prices["close"].astype(float)
+    if (close.empty or not close.index.is_unique or not close.index.is_monotonic_increasing
+            or not np.isfinite(close).all() or (close <= 0).any()):
+        raise ValueError("invalid or missing close")
+    position = strategy.signals(prices).astype(float).shift(1, fill_value=0.0)
+    if not position.index.equals(close.index):
+        raise ValueError("misaligned signal dates")
+    book, benchmark, rows = None, None, []
+    for i, (price, weight) in enumerate(zip(close, position)):
+        prices_at_close = {"asset": price}
+        book = advance(book, prices_at_close, {"asset": weight}, 1, cost_bps)
+        benchmark = advance(benchmark, prices_at_close, {"asset": float(i > 0)},
+                            1, cost_bps, hold=i > 1)
+        rows.append(dict(close=price, position=weight, equity=book["equity"],
+                         strat_ret=book["day_ret"], turnover=book["turnover"], costs=book["costs"],
+                         bh_equity=benchmark["equity"], bh_ret=benchmark["day_ret"],
+                         bh_turnover=benchmark["turnover"], bh_costs=benchmark["costs"]))
+    result = pd.DataFrame(rows, index=close.index)
+    result["asset_ret"] = close.pct_change(fill_method=None).fillna(0.0)
+    return result
 
 
 # ---------------------------------------------------------------- metrics
 def _max_drawdown(equity: pd.Series) -> float:
-    return float((equity / equity.cummax() - 1.0).min())
+    return float((equity / equity.cummax().clip(lower=1.0) - 1.0).min())
 
 
 def _sharpe(returns: pd.Series) -> float:
@@ -101,7 +99,7 @@ def summarize(res: pd.DataFrame, label: str) -> pd.DataFrame:
         {
             label: side(res["equity"], res["strat_ret"], res["position"].mean(),
                         n_trades, win_rate),
-            "buy_and_hold": side(res["bh_equity"], res["asset_ret"], 1.0,
+            "buy_and_hold": side(res["bh_equity"], res["bh_ret"], (len(res)-1)/len(res),
                                  0, float("nan")),
         }
     )
@@ -132,7 +130,7 @@ def plot_equity(res: pd.DataFrame, title: str, path: str) -> None:
     ax1.legend()
     ax1.set_title(title)
 
-    dd = res["equity"] / res["equity"].cummax() - 1
+    dd = res["equity"] / res["equity"].cummax().clip(lower=1.0) - 1
     ax2.fill_between(res.index, dd, 0, alpha=0.4)
     ax2.set_ylabel("drawdown")
 
@@ -202,6 +200,11 @@ def main() -> None:
     png = f"{args.outdir}/equity_{tag}_{strat.name}.png"
     plot_equity(res, f"{strat.name} vs buy & hold — {tag} ({span})", png)
     res.to_csv(f"{args.outdir}/results_{tag}_{strat.name}.csv")
+    settings = strategy_settings(strat)
+    write_manifest(args.outdir, {tag: prices}, args.cost_bps, dict(vars(args), settings=settings),
+                   filename=f"manifest_{tag}_{strat.name}.json",
+                   **({"feature_version": settings["feature_version"]} if "feature_version" in settings else {}),
+                   calendar_policy="ordered dated closes, reject invalid values")
     print(f"\nsaved: {png}")
 
 

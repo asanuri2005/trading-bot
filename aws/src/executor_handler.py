@@ -1,7 +1,7 @@
 """Paper execution of a complete daily signal batch.
 
 This is separate from the shadow ledger: the ledger models fractional units
-at the close, while this places whole-share market orders at about 15:45 New
+at the close, while this places fractional market orders at about 15:45 New
 York time. Checks, in the order they run:
 
   * paper endpoint only, and one invocation at a time (DynamoDB lease)
@@ -14,21 +14,23 @@ York time. Checks, in the order they run:
 
 A saved plan and deterministic client order IDs make a retry reuse earlier
 orders instead of duplicating them, including after an HTTP response is lost.
-Only confirmed broker positions update BOTPOS.
+Only confirmed fills and audited adjustments establish ownership.
 
 Lots are fractional for every asset that allows fractional orders, so a
 $12,000 book can hold a few hundred dollars of a $900 stock. An asset that
 does not allow them is held in whole shares, and any fraction left there by
 a corporate action (a stock dividend paid in shares, as SCCO did in November
 2026) is kept and reported. Adjustments under MIN_ORDER_USD are skipped.
-Remainders under one share never count as unmanaged holdings.
+Unexplained quantities, including fractions, block execution.
 """
 import datetime as dt
 import json
 import math
+import time
 from decimal import ROUND_DOWN, Decimal
 
-from shared import experiment as exp, portfolio, runtime, state
+from shared import execution, experiment as exp, portfolio, runtime, state
+from shared.alpaca import AlpacaError
 
 PAPER_ENDPOINT = "https://paper-api.alpaca.markets"
 
@@ -44,6 +46,7 @@ REBALANCE_BAND = 0.20
 
 # A last trade older than this is not a usable execution price.
 MAX_PRICE_AGE_S = 900
+MAX_CLOCK_WAIT_S = 5
 
 # Fractional lots are sized to this many decimal places (Alpaca accepts up to 9).
 QTY_STEP = Decimal("0.0001")
@@ -60,7 +63,9 @@ def lambda_handler(event, context):
     # that timed out but has not actually stopped.
     owner = exp.acquire_executor(table, duration=max(300, math.ceil(remaining_s) + 60))
     if owner is None:
-        return _log({"skipped": "another executor invocation holds the lease"})
+        result = {"skipped": "another executor invocation holds the lease"}
+        execution.Attempt(table, exp.today(), _dry_run()).save(result)
+        return _log(result)
     try:
         return _log(_execute())
     finally:
@@ -77,79 +82,188 @@ def _qty(value):
     return int(value) if value == int(value) else float(value)
 
 
-def reconcile(alpaca, table):
-    """Refresh order states, then sync BOTPOS to the broker's real holdings.
+def reconcile(alpaca, table, scope):
+    """Refresh fill evidence before comparing it to independent broker balances."""
+    state.refresh_orders(alpaca, table, scope)
+    return broker_positions(alpaca)
 
-    Returns each symbol's quantity exactly as the broker reports it, as a
-    Decimal so a fractional remainder like 6.106 is not rounded. BOTPOS keeps
-    the whole-share count, and is kept while any fraction remains so the bot
-    still treats the name as its own and can sell the remainder.
-    """
-    state.refresh_orders(alpaca, table)
-    positions = {p["symbol"]: Decimal(str(p["qty"])) for p in alpaca.positions()}
-    now = dt.datetime.now(dt.timezone.utc).isoformat()
-    for symbol in set(state.get_bot_symbols(table)):
-        qty = positions.get(symbol, Decimal(0))
-        if qty < 0:
-            raise ValueError(f"{symbol}: unsupported short broker holding")
-        if qty > 0:
-            state.put_bot_position(table, symbol, qty, now)
-        else:
-            state.delete_bot_position(table, symbol)
-    return positions
+
+def broker_positions(alpaca):
+    """Read validated long quantities without changing order evidence."""
+    held = {}
+    for position in alpaca.positions():
+        symbol, qty = position["symbol"], Decimal(str(position["qty"]))
+        if symbol in held or not qty.is_finite() or qty < 0:
+            raise ValueError("invalid broker holdings")
+        if qty:
+            held[symbol] = qty
+    return held
+
+
+def plan_kind(scope, dry_run):
+    return ("PREVIEW#" if dry_run else "PLAN#") + scope
+
+
+def _valid_books(run):
+    """Missing symbols defer individually. Missing books invalidate the whole batch."""
+    books, config = run.get("books"), run.get("config")
+    if not isinstance(books, dict) or not books or not isinstance(config, dict):
+        return False
+    names = config.get("strategies", list(books))
+    if not isinstance(names, list) or len(names) != len(books) or set(names) != set(books):
+        return False
+    for name, book in books.items():
+        if not isinstance(book, dict) or not isinstance(book.get("buy_and_hold"), bool):
+            return False
+        if "buy_and_hold" in books and book["buy_and_hold"] != (name == "buy_and_hold"):
+            return False
+        weights = book.get("weights")
+        if not isinstance(weights, dict) or not set(weights) <= set(config.get("universe", [])):
+            return False
+        if any(type(w) not in (int, float) or not 0 <= w <= 1 for w in weights.values()):
+            return False
+        if sum(weights.values()) > 1 + 1e-9:
+            return False
+    return any(not book["buy_and_hold"] for book in books.values())
+
+
+class _ExpiredBeforeSend(Exception):
+    """Raised by the local preflight only, before any POST is attempted."""
+
+
+def _check_submission(session, trade):
+    now = exp.now()
+    if not session.executing(now):
+        raise _ExpiredBeforeSend("execution window elapsed")
+    if not 0 <= (now - exp.print_time(trade)).total_seconds() <= MAX_PRICE_AGE_S:
+        raise _ExpiredBeforeSend("missing/stale execution price")
+
+
+def make_plan(run, date, prices, waiting, previous, fractional):
+    """Absence of any required lot invalidates the entire symbol's target."""
+    prior = {k: dict(v) for k, v in previous.get("carried", {}).items()}
+    for book, lots in previous.get("lots", {}).items():
+        prior.setdefault(book, {}).update(lots)
+    lots = size_lots(run, prices, prior, fractional)
+    active = {b: d["weights"] for b, d in run["books"].items() if not d["buy_and_hold"]}
+    deferred, desired = dict(waiting), {}
+    for symbol in run["config"]["universe"]:
+        if symbol in deferred:
+            continue
+        if any(symbol not in weights or (weights[symbol] > 0 and symbol not in lots.get(b, {}))
+               for b, weights in active.items()):
+            deferred[symbol] = "incomplete book inputs"
+            continue
+        shares = sum(Decimal(str(lots.get(b, {}).get(symbol, {}).get("shares", 0))) for b in active)
+        if not shares and any(w[symbol] > 0 for w in active.values()):
+            deferred[symbol] = "positive allocation below sizing increment"
+            continue
+        desired[symbol] = _qty(shares)
+    carried = {b: {s: lot for s, lot in old.items() if s in deferred} for b, old in prior.items()}
+    for book_lots in lots.values():
+        for symbol in deferred:
+            book_lots.pop(symbol, None)
+    return dict(date=date, run_id=run["run_id"], desired=desired, deferred=deferred,
+                lots=lots, carried=carried, prices=prices)
+
+
+def _dry_run():
+    return str(runtime.env("DRY_RUN", "true")).lower() != "false"
 
 
 def _execute():
-    alpaca, table = runtime.get_alpaca(), runtime.get_table()
-    date = exp.today()
-    dry_run = str(runtime.env("DRY_RUN", "true")).lower() != "false"
+    attempt = execution.Attempt(runtime.get_table(), exp.today(), _dry_run())
+    try:
+        result = _process(attempt)
+    except Exception:
+        attempt.save({"skipped": "execution interrupted, reconcile before retry"})
+        raise
+    attempt.save(result)
+    return result
+
+
+def _process(attempt):
+    alpaca, table = runtime.get_alpaca(), attempt.table
+    date, dry_run = attempt.date, attempt.dry_run
 
     def skip(reason):
         return {"skipped": reason, "dry_run": dry_run}
 
-    if getattr(alpaca, "trading_base", PAPER_ENDPOINT) != PAPER_ENDPOINT:
+    if alpaca.trading_base != PAPER_ENDPOINT:
         raise ValueError("executor is paper-only")
-    held = reconcile(alpaca, table)
+    session = next((exp.session(s) for s in alpaca.calendar(date, date) if s["date"] == date), None)
+    if not session or not session.executing(exp.now()):
+        return skip("outside execution window")
+    account = alpaca.account()
+    scope = attempt.scope = state.scope(account)
     if not alpaca.clock().get("is_open", False):
         return skip("market closed")
-
+    held = reconcile(alpaca, table, scope)
+    if state.unresolved_intents(table, scope):
+        return skip("uncertain submission requires reconciliation")
     run = exp.get(table, "RUN", date)
-    if not run:
+    if not run or run.get("no_trade"):
         return skip("no complete batch")
-    age_min = (dt.datetime.now(dt.timezone.utc)
-               - dt.datetime.fromisoformat(run["ts"])).total_seconds() / 60
-    if not 0 <= age_min <= float(runtime.env("MAX_SIGNAL_AGE_MIN", "360")):
-        return skip("stale batch")
-    if sorted(set(runtime.get_watchlist())) != run["config"]["universe"]:
+    if not _valid_books(run):
+        return skip("incomplete or invalid book batch")
+    decided = dt.datetime.fromisoformat(run["ts"])
+    age_min = (exp.now() - decided).total_seconds() / 60
+    if (not session.deciding(decided) or run.get("cutoff") != session.cutoff.isoformat()
+            or run.get("earliest_fill") != session.execution.isoformat()
+            or not 0 <= age_min <= float(runtime.env("MAX_SIGNAL_AGE_MIN", "360"))):
+        return skip("stale batch or incompatible decision window")
+    symbols = run["config"]["universe"]
+    if sorted(set(runtime.get_watchlist())) != symbols:
         return skip("watchlist changed since batch")
-    if alpaca.open_orders():
+    if alpaca.open_orders() or state.pending_trades(table, scope):
         return skip("open orders awaiting reconciliation")
-
-    account = alpaca.account()
-    if (account.get("status") != "ACTIVE" or account.get("trading_blocked")
-            or account.get("account_blocked") or account.get("trade_suspended_by_user")):
-        return skip("account not available for trading")
-    managed = set(state.get_bot_symbols(table))
-    # A sub-share remainder is not someone else's position; ignoring it is safe
-    # because the bot only ever trades a remainder in a name it manages.
-    if any(symbol not in managed and (qty < 0 or qty >= 1) for symbol, qty in held.items()):
-        return skip("unmanaged broker positions; dedicated account required")
-
-    # Spend cash only, never margin buying power.
-    cash = min(float(account["cash"]),
-               float(account.get("non_marginable_buying_power", account["cash"])))
-    if not math.isfinite(cash) or cash < 0:
+    # A prior order can fill during reconciliation. Recheck identity and cash,
+    # without making proceeds of a just-completed sale available to this batch.
+    refreshed = alpaca.account()
+    if state.scope(refreshed) != scope:
+        return skip("account changed during reconciliation")
+    balances = []
+    for snapshot in (account, refreshed):
+        if (snapshot.get("status") != "ACTIVE" or snapshot.get("trading_blocked")
+                or snapshot.get("account_blocked") or snapshot.get("trade_suspended_by_user")):
+            return skip("account not available for trading")
+        if "cash" not in snapshot:
+            raise ValueError("invalid available cash")
+        balances.extend(Decimal(str(snapshot[k])) for k in ("cash", "non_marginable_buying_power")
+                        if k in snapshot)
+    if held != state.positions(table, scope):
+        return skip("unmanaged or mismatched broker positions require reconciliation")
+    attempt.held = held
+    if set(held).difference(symbols):
+        return skip("removed symbol requires reviewed disposition")
+    if any(not b.is_finite() or b < 0 for b in balances):
         raise ValueError("invalid available cash")
-    max_order = float(runtime.env("MAX_ORDER_USD", "15000"))
+    cash = min(balances)
+    max_order = Decimal(runtime.env("MAX_ORDER_USD", "5000"))
     if not portfolio.positive(max_order):
         raise ValueError("invalid order cap")
 
-    symbols = sorted(set(run["config"]["universe"]) | managed)
-    trades = alpaca.latest_trades(symbols)  # one request for every symbol
+    try:
+        trades = alpaca.latest_trades(symbols)
+    except (OSError, RuntimeError):
+        trades = {}
+    # Absorb small clock differences once for the entire batch. Never
+    # accept a future timestamp, even if sleep returns early.
+    now = exp.now()
+    delay = 0
+    for trade in trades.values():
+        try:
+            ahead = (exp.print_time(trade) - now).total_seconds()
+        except (ValueError, TypeError, KeyError):
+            continue
+        if delay < ahead <= MAX_CLOCK_WAIT_S:
+            delay = ahead
+    if delay:
+        time.sleep(delay)
+        if not session.executing(exp.now()):
+            return skip("execution window elapsed")
     prices, waiting, fractionable = {}, {}, {}
     for symbol in symbols:
-        if held.get(symbol, 0) < 0:
-            raise ValueError(f"{symbol}: unsupported short broker holding")
         asset = alpaca.asset(symbol)
         fractionable[symbol] = bool(asset.get("fractionable"))
         price, problem = _execution_price(asset, trades.get(symbol))
@@ -157,29 +271,35 @@ def _execute():
             waiting[symbol] = problem
         else:
             prices[symbol] = price
+
+    kind = plan_kind(scope, dry_run)
+    plan = exp.get(table, kind, date)
+    legacy = exp.get(table, "PREVIEW" if dry_run else "PLAN", date)
+    if not plan and legacy:
+        if legacy["run_id"] != run["run_id"]:
+            raise ValueError("saved plan does not match today's signal batch")
+        return dict(dry_run=dry_run, run_id=run["run_id"], skipped="ambiguous legacy plan",
+                    actions=[{"symbol": s, "waiting": "ambiguous legacy plan"} for s in symbols])
+    if not plan:
+        previous = _previous_plan(table, kind, date) or {}
+        fractional = {symbol for symbol, ok in fractionable.items() if ok}
+        proposed = make_plan(run, date, prices, waiting, previous, fractional)
+        proposed["held"] = {symbol: str(qty) for symbol, qty in held.items()}
+        plan = exp.put_once(table, kind, date, proposed)
+    if plan["run_id"] != run["run_id"]:
+        raise ValueError("saved plan does not match today's signal batch")
+    if "deferred" not in plan:
+        return skip("ambiguous legacy plan")
+    attempt.plan = plan
+    waiting.update(plan["deferred"])
     if not prices:
         return skip("no symbol can trade today: "
                     + "; ".join(f"{s} {why}" for s, why in waiting.items()))
 
-    kind = "PREVIEW" if dry_run else "PLAN"
-    plan = exp.get(table, kind, date)
-    if plan and plan["run_id"] != run["run_id"]:
-        raise ValueError("saved plan does not match today's signal batch")
-    if not plan:
-        previous = _previous_plan(table, kind, date)
-        fractional = {symbol for symbol, ok in fractionable.items() if ok}
-        lots = size_lots(run, prices, previous["lots"] if previous else {}, fractional)
-        desired = {symbol: 0.0 for symbol in symbols}
-        for book_lots in lots.values():
-            for symbol, lot in book_lots.items():
-                desired[symbol] += lot["shares"]
-        plan = exp.put_once(table, kind, date, dict(
-            date=date, run_id=run["run_id"], desired=desired, lots=lots))
-
-    actions = [{"symbol": s, "waiting": why} for s, why in waiting.items()]
+    actions = attempt.actions = [{"symbol": s, "waiting": why} for s, why in waiting.items()]
     orders = []  # (symbol, side, qty)
     for symbol, qty in plan["desired"].items():
-        if symbol not in prices:
+        if symbol in waiting or symbol not in prices:
             continue
         current = held.get(symbol, Decimal(0))
         target = Decimal(str(qty))
@@ -187,27 +307,35 @@ def _execute():
             # Closing a position sells exactly what is held, fraction included.
             delta = -current if target == 0 else (target - current).quantize(QTY_STEP)
         else:
+            if target != int(target):
+                actions.append({"symbol": symbol, "blocked": "fractional target no longer tradable"})
+                continue
             delta = Decimal(int(target) - int(current))
             remainder = current - int(current)
             if remainder:
                 actions.append({"symbol": symbol, "waiting": f"fractional remainder "
                                 f"{_qty(remainder)} kept: asset does not allow fractional orders"})
+        price = Decimal(str(prices[symbol]))
+        if (current > target > 0 and (current - target) * price < MIN_ORDER_USD
+                and (fractionable[symbol] or delta) and abs(delta) * price < MIN_ORDER_USD):
+            attempt.small_trims.add(symbol)
         if not delta:
+            if fractionable[symbol] and target != current:
+                actions.append({"symbol": symbol, "waiting": "below quantity increment"})
             continue
-        if target != 0 and float(abs(delta)) * prices[symbol] < MIN_ORDER_USD:
-            continue  # a few dollars of drift is not worth an order
+        if target != 0 and abs(delta) * price < MIN_ORDER_USD:
+            actions.append({"symbol": symbol, "waiting": "below minimum adjustment"})
+            continue
         orders.append((symbol, "buy" if delta > 0 else "sell", abs(delta)))
 
     # Sells go first. Their proceeds are not spent in this invocation: the
     # broker reports that cash on a later run, so buys draw only on `cash`.
     for symbol, side, qty in sorted(orders, key=lambda order: (order[1] == "buy", order[0])):
-        notional = float(qty) * prices[symbol] * PRICE_BUFFER
-        client_id = "bot-" + exp.digest(
-            [exp.experiment_id(), plan["run_id"], symbol, side])[:36]
-        order = None if dry_run else alpaca.order_by_client_id(client_id)
-        if order:  # placed by an earlier invocation today: record it, never resubmit
-            state.record_trade(table, symbol, side, Decimal(str(order["qty"])), order,
-                               str(order.get("submitted_at") or run["ts"]), prices[symbol])
+        notional = qty * Decimal(str(prices[symbol])) * Decimal(str(PRICE_BUFFER))
+        attempt.buffered[symbol] = float(notional)
+        client_id = "bot-" + exp.digest([scope, plan["run_id"], symbol, side])[:36]
+        order = None if dry_run else state.find_order(table, scope, date, client_id)
+        if order:
             actions.append({"symbol": symbol, "status": order["status"], "reused": True})
             continue
         if notional > max_order:
@@ -216,21 +344,45 @@ def _execute():
         if side == "buy" and notional > cash:
             actions.append({"symbol": symbol, "blocked": "insufficient unreserved cash"})
             continue
+        if not dry_run and alpaca.order_by_client_id(client_id):
+            actions.append({"symbol": symbol, "blocked": "broker order without scoped evidence"})
+            continue
+        intent = None
+        try:
+            _check_submission(session, trades[symbol])
+            if dry_run:
+                if side == "buy":
+                    cash -= notional
+                actions.append({"symbol": symbol, "side": side, "qty": _qty(qty), "dry_run": True})
+                continue
+            intent = state.put_intent(table, scope, client_id, symbol, side, qty,
+                                      plan["prices"][symbol], run["run_id"], date)
+            order = alpaca.submit_order(symbol, qty, side, client_order_id=client_id,
+                                        before_send=lambda: _check_submission(session, trades[symbol]))
+        except AlpacaError as exc:
+            # Never reserve cash or retry this client ID after a definite refusal.
+            # Preserve WORK on timeouts, ambiguous IDs and server failures.
+            if not intent or not exc.definite_refusal:
+                raise
+            state.close_unaccepted(table, scope, intent, http_status=exc.status,
+                                   broker_code=exc.broker_code)
+            actions.append({"symbol": symbol, "status": "rejected", "http_status": exc.status})
+            continue
+        except _ExpiredBeforeSend as exc:
+            # Local preflight failed before any request was sent.
+            if intent:
+                table.delete_item(Key={"pk": intent["pk"], "sk": intent["sk"]})
+            actions.append({"symbol": symbol, "blocked": str(exc)})
+            continue
         if side == "buy":
             cash -= notional
-        if dry_run:
-            actions.append({"symbol": symbol, "side": side, "qty": _qty(qty), "dry_run": True})
-            continue
-        state.put_intent(table, client_id, symbol)
-        # If this raises after the broker accepted the order, the next
-        # invocation finds it by the same client ID instead of placing another.
-        order = alpaca.submit_order(symbol, qty, side, client_order_id=client_id)
-        state.record_trade(table, symbol, side, qty, order,
-                           str(order.get("submitted_at") or run["ts"]), prices[symbol])
+        state.observe(table, scope, intent, order)
         actions.append({"symbol": symbol, "side": side, "qty": _qty(qty),
                         "status": order.get("status")})
     if not dry_run:
-        reconcile(alpaca, table)
+        observed = reconcile(alpaca, table, scope)
+        if observed == state.positions(table, scope):
+            attempt.verified_after = observed
     return {"dry_run": dry_run, "run_id": run["run_id"], "actions": actions}
 
 
@@ -240,9 +392,12 @@ def _execution_price(asset, trade):
         return None, "asset unavailable for trading"
     if not trade:
         return None, "missing/stale execution price"
-    traded_at = dt.datetime.fromisoformat(str(trade["t"]).replace("Z", "+00:00"))
-    age_s = (dt.datetime.now(dt.timezone.utc) - traded_at).total_seconds()
-    if not portfolio.positive(trade["p"]) or not -5 <= age_s <= MAX_PRICE_AGE_S:
+    try:
+        traded_at = exp.print_time(trade)
+        age_s = (exp.now() - traded_at).total_seconds()
+        if not portfolio.positive(trade["p"]) or not 0 <= age_s <= MAX_PRICE_AGE_S:
+            return None, "missing/stale execution price"
+    except (ValueError, TypeError, KeyError):
         return None, "missing/stale execution price"
     return float(trade["p"]), None
 
@@ -253,9 +408,7 @@ def _previous_plan(table, kind, date):
     Plans saved before lots were introduced have neither a date nor lots and
     are ignored; the first plan after the change sizes every lot fresh.
     """
-    earlier = [plan for plan in exp.history(table, kind)
-               if "lots" in plan and plan.get("date", "") < date]
-    return max(earlier, key=lambda plan: plan["date"]) if earlier else None
+    return exp.previous(table, kind, date, required="lots")
 
 
 def size_lots(run, prices, previous_lots, fractional=frozenset()):
@@ -293,7 +446,8 @@ def size_lots(run, prices, previous_lots, fractional=frozenset()):
             if within_band:
                 book_lots[symbol] = carried
             elif symbol in fractional:
-                shares = Decimal(str(target / price)).quantize(QTY_STEP, rounding=ROUND_DOWN)
+                exact = Decimal(str(budget)) * Decimal(str(weight)) / Decimal(str(price))
+                shares = exact.quantize(QTY_STEP, rounding=ROUND_DOWN)
                 book_lots[symbol] = {"weight": weight, "shares": float(shares)}
             else:
                 book_lots[symbol] = {"weight": weight,
