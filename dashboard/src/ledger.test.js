@@ -214,6 +214,8 @@ test("the first close shows published costs, including zero and unavailable valu
 test("replay starts at the latest published close and waits for two trading days", () => {
   const html = render(sample);
   assert.match(html, /type="range" min="0" max="19".*aria-label="Replay day" aria-valuetext="Oct 28, 2026" value="19"/);
+  assert.match(html, /class="play".*Replay<\/button>/);
+  assert.doesNotMatch(html, /Pause<\/button>|Resume<\/button>/);
   assert.doesNotMatch(html, /Replay ·|<clipPath/);
   for (const count of [0, 1]) {
     const strategies = sample.strategies.map(b => ({ ...b, series: b.series.slice(0, count) }));

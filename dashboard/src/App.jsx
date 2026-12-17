@@ -2,8 +2,8 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Skyline } from "./Skyline";
 import { byReturn, identicalBooks, leaderGap, percentagePoints, bookStats,
   readSnapshot, defaultView, filterTargets, pageOf, freshness } from "./metrics";
-import { buildPlot, dayLabel, standingsAt, tradingDates } from "./race";
-import { ReplayNotice, Timeline, useReplay } from "./Replay";
+import { buildPlot, dayLabel, markerAt, standingsAt, tradingDates } from "./race";
+import { ReplayNotice, Timeline, usePlayhead, useReplay } from "./Replay";
 
 // Keys stay fixed across rankings, holdings, targets and chart tooltips.
 // Keep the neutral dash exclusive to the benchmark.
@@ -66,7 +66,15 @@ export function ChartReadout({ active, label, payload, books, metric }) {
   </div>;
 }
 
-function RaceChart({ books, metric, dates, highlighted, highlight, replay }) {
+function RaceGraph(props) {
+  const cursor = usePlayhead(props.replay);
+  return <>
+    <RaceChart {...props} cursor={cursor} />
+    <Timeline replay={props.replay} cursor={cursor} />
+  </>;
+}
+
+function RaceChart({ books, metric, dates, highlighted, highlight, replay, cursor }) {
   const area = useRef(null);
   const clip = React.useId();
   const [width, setWidth] = useState(640);
@@ -128,22 +136,23 @@ function RaceChart({ books, metric, dates, highlighted, highlight, replay }) {
         {plot.labels.map(i => <text key={i} x={x(i)} y={height + 30}
           textAnchor={!i ? "start" : i === last ? "end" : "middle"}>{dayLabel(dates[i])}</text>)}
         {past && <>
-          <clipPath id={clip}><rect y={-12} width={x(day)} height={height + 24} /></clipPath>
-          <path stroke="var(--muted)" strokeDasharray="2 5" d={`M${x(day)} 0v${height}`} />
+          <clipPath id={clip}><rect y={-12} width={x(cursor)} height={height + 24} /></clipPath>
+          <path stroke="var(--muted)" strokeDasharray="2 5" d={`M${x(cursor)} 0v${height}`} />
         </>}
         {layers.map(line => {
           const mark = markFor(line.name);
-          const markers = line.markers.filter(i => i < day);
-          if (line.ys[day] != null) markers.push(day);
+          const markers = line.markers.filter(i => i < day).map(i => ({ index: i, y: line.ys[i] }));
+          const head = markerAt(line.ys, cursor);
+          if (head) markers.push(head);
           return <g key={line.name} data-series={line.name}
             className={!highlighted ? "" : highlighted === line.name ? "picked" : "muted"}>
             <path className="trace" d={line.path} fill="none" stroke={mark.color}
               clipPath={past ? `url(#${clip})` : undefined}
               strokeWidth={dates.length > 80 ? 1.8 : 2.5} strokeLinejoin="round"
               strokeDasharray={line.name === "buy_and_hold" ? "7 5" : undefined} />
-            {markers.map(i => <path key={dates[i]} className="point" d={mark.path}
+            {markers.map(point => <path key={dates[Math.floor(point.index)]} className="point" d={mark.path}
               fill={mark.color} stroke="var(--ink)" strokeWidth={3} paintOrder="stroke"
-              style={{ transform: `translate(${x(i)}px, ${line.ys[i]}px)` }} />)}
+              style={{ transform: `translate(${x(point.index)}px, ${point.y}px)` }} />)}
           </g>;
         })}
         {index >= 0 && <path pointerEvents="none" stroke="var(--muted)" strokeDasharray="3 4" d={`M${x(index)} 0v${height}`} />}
@@ -289,7 +298,8 @@ class RankedList extends React.Component {
         books.every((b, i) => previous.books[i].name === b.name)) return null;
     const rows = this.board.current.querySelectorAll("details");
     const focus = this.board.current.contains(document.activeElement) ? document.activeElement : null;
-    return { focus, offsets: new Map(Array.from(rows, row => [row, row.offsetTop])) };
+    const origin = this.board.current.getBoundingClientRect().top;
+    return { focus, offsets: new Map(Array.from(rows, row => [row, row.getBoundingClientRect().top - origin])) };
   }
 
   componentDidUpdate(previous, state, snapshot) {
@@ -297,10 +307,14 @@ class RankedList extends React.Component {
     if (snapshot.focus?.isConnected) snapshot.focus.focus({ preventScroll: true });
     if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
     for (const [row, top] of snapshot.offsets) {
+      // If a scrub interrupts a slide, start at the row's visible position.
       const delta = top - row.offsetTop;
-      if (delta && row.isConnected) {
+      for (const animation of row.getAnimations()) {
+        if (animation.id === "rank") animation.cancel();
+      }
+      if (Math.abs(delta) >= 1 && row.isConnected) {
         row.animate([{ transform: `translateY(${delta}px)` }, { transform: "none" }],
-          { duration: 320, easing: "cubic-bezier(.2,.7,.3,1)" });
+          { id: "rank", duration: this.props.duration, easing: "cubic-bezier(.2,.7,.3,1)" });
       }
     }
   }
@@ -312,7 +326,7 @@ class RankedList extends React.Component {
 
 function Standings({ books, benchmark, display, twins, ranked, spot, replay }) {
   const active = books.filter(b => b !== benchmark && Number.isFinite(b.cum_ret));
-  return <RankedList books={books}>
+  return <RankedList books={books} duration={replay.playing ? Math.min(320, replay.duration * .85) : 320}>
     <ReplayNotice replay={replay} />
     <div className="book-row labels">
       <h2>{ranked ? "Standings" : "Books"}</h2><span title="Cumulative return">Total</span><span>P&amp;L</span>
@@ -389,18 +403,15 @@ function Comparison({ books, start, budget, display }) {
   const { leaders, gap } = leaderGap(standings, twins);
   const runnerUp = standings.find(b => Number.isFinite(b.cum_ret) && !leaders.includes(b));
   return <section className="panel" id="comparison" aria-label="Simulated books">
-    <div className={switching ? "race switching" : "race"}>
+    <div className={switching ? "race switching" : "race"} data-playing={replay.playing}>
       <div className="graph">
         <div className="head">
           <h2>{ranked ? "Strategy race" : firstClose ? "Opening costs" : "Starting equity"}</h2>
           {ranked && <ChartMetric metric={metric} onChange={switchMetric} />}
         </div>
         <p>{usd(budget)} starting equity per book · <span className="since">Since {start || "—"}</span></p>
-        {ranked ? <>
-          <RaceChart books={books} metric={metric} dates={dates} replay={replay}
-            highlighted={highlighted} highlight={highlight} />
-          <Timeline replay={replay} />
-        </>
+        {ranked ? <RaceGraph books={books} metric={metric} dates={dates} replay={replay}
+          highlighted={highlighted} highlight={highlight} />
           : <Opening books={books} firstClose={firstClose} display={display} spot={spot} />}
       </div>
       <Standings books={standings} benchmark={benchmark} display={display} twins={twins}

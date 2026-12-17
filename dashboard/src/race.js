@@ -16,6 +16,21 @@ export function standingsAt(books, date) {
   }));
 }
 
+// Slow slightly at each close without stopping. Reduced motion advances
+// in whole days. Only the drawing uses fractions, never the reported values.
+export function replayProgress(elapsed, duration, reduced) {
+  const t = Math.min(1, elapsed / (reduced ? 650 : duration));
+  return reduced ? Math.floor(t) : t - .04 * Math.sin(2 * Math.PI * t);
+}
+
+// A gap ends the line. Don't slide a marker across missing dates.
+export function markerAt(ys, cursor) {
+  const i = Math.floor(cursor);
+  if (ys[i] == null) return null;
+  if (ys[i + 1] == null) return { index: i, y: ys[i] };
+  return { index: cursor, y: ys[i] + (ys[i + 1] - ys[i]) * (cursor - i) };
+}
+
 const shortDate = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", timeZone: "UTC" });
 export function dayLabel(date) {
   const time = Date.parse(date);

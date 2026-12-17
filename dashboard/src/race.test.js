@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { buildPlot, standingsAt, tradingDates } from "./race.js";
+import { buildPlot, markerAt, replayProgress, standingsAt, tradingDates } from "./race.js";
 
 function book(name, points) {
   return { name, series: points.map(([day, cum_ret, cum_pnl]) => ({
@@ -9,6 +9,30 @@ function book(name, points) {
 }
 
 const plot = (books, metric = "ret") => buildPlot(books, tradingDates(books), metric, 320);
+
+test("playback moves steadily between closes and reduced motion only steps whole days", () => {
+  for (const duration of [150, 615]) {
+    let previous = 0;
+    for (let ms = 1; ms < duration; ms++) {
+      const next = replayProgress(ms, duration, false);
+      assert.ok(next > previous && next < 1);
+      previous = next;
+    }
+    assert.equal(replayProgress(duration, duration, false), 1);
+    assert.equal(replayProgress(649, duration, true), 0);
+    assert.equal(replayProgress(650, duration, true), 1);
+    assert.equal(replayProgress(60000, duration, false), 1);
+  }
+});
+
+test("only draw moving markers on contiguous line segments", () => {
+  const ys = [null, 4, 0, null, 2];
+  assert.equal(markerAt(ys, .75), null);
+  assert.deepEqual(markerAt(ys, 1.25), { index: 1.25, y: 3 });
+  assert.deepEqual(markerAt(ys, 2.5), { index: 2, y: 0 });
+  assert.equal(markerAt(ys, 3), null);
+  assert.deepEqual(markerAt(ys, 4), { index: 4, y: 2 });
+});
 
 test("replay ranks a common trading date without leaking future peaks or today's balances", () => {
   const books = [
