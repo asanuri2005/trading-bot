@@ -187,6 +187,27 @@ test("the headline handles tied strategies, unavailable returns and short histor
   assert.doesNotMatch(first, /Leader|ahead of|behind/);
 });
 
+test("history opens at the latest close with one focusable day and signed strategy gaps", () => {
+  const html = render(sample);
+  assert.match(html, /href="#record">History/);
+  const grid = html.match(/id="record"(.*?)<\/section>/)[1];
+  assert.equal((grid.match(/class="window-day"/g) || []).length, 20);
+  assert.equal((grid.match(/tabindex="0"/gi) || []).length, 1);
+  assert.match(grid, /Oct 28, 2026" aria-pressed="true"/);
+  assert.match(grid, /\+3\.86 pp.*-1\.17 pp/);
+  assert.match(grid, /2 of 7 ahead/);
+});
+
+test("history waits for two closes and doesn't count unavailable comparisons as defeats", () => {
+  const books = sample.strategies.filter(b => b.name !== "buy_and_hold");
+  const view = n => render({ ...sample, strategies: books.map(b => ({ ...b, series: b.series.slice(0, n) })) });
+  for (const n of [0, 1]) {
+    assert.match(view(n), /Benchmark comparisons appear after two closes/);
+    assert.doesNotMatch(view(n), /class="window-day"/);
+  }
+  assert.match(view(2), /class="unknown">—.*No comparable returns/);
+});
+
 test("chart readout labels each mark even when one book has no point", () => {
   const props = {
     active: true, label: "2026-10-28",
