@@ -72,6 +72,10 @@ function RaceChart({ books, metric, dates, highlighted, highlight }) {
   const plot = useMemo(() => buildPlot(books, dates, metric, width), [books, dates, metric, width]);
   const { height, left, right, x, y, lines } = plot;
   const last = dates.length - 1, index = dates.indexOf(inspected);
+  // Draw the dashed reference over coincident paths unless a reader picks a book.
+  const foreground = highlighted || "buy_and_hold";
+  const layers = [...lines].sort((a, b) => (a.name === foreground) - (b.name === foreground));
+  const overlap = lines.length > 1 && lines.every(line => line.path === lines[0].path);
   useEffect(() => {
     const observer = new ResizeObserver(([entry]) => setWidth(Math.max(200, entry.contentRect.width)));
     observer.observe(area.current);
@@ -79,7 +83,7 @@ function RaceChart({ books, metric, dates, highlighted, highlight }) {
   }, []);
 
   function probe(event) {
-    const box = area.current.getBoundingClientRect();
+    const box = event.currentTarget.getBoundingClientRect();
     const px = (event.clientX - box.left) * width / box.width;
     const py = (event.clientY - box.top) * (height + 50) / box.height - 12;
     const i = Math.max(0, Math.min(last, Math.round(last * (px - left) / (right - left))));
@@ -120,7 +124,7 @@ function RaceChart({ books, metric, dates, highlighted, highlight }) {
         </g>)}
         {plot.labels.map(i => <text key={i} x={x(i)} y={height + 30}
           textAnchor={!i ? "start" : i === last ? "end" : "middle"}>{dayLabel(dates[i])}</text>)}
-        {[...lines].sort((a, b) => (a.name === highlighted) - (b.name === highlighted)).map(line => {
+        {layers.map(line => {
           const mark = markFor(line.name);
           return <g key={line.name} data-series={line.name}
             className={!highlighted ? "" : highlighted === line.name ? "picked" : "muted"}>
@@ -134,6 +138,7 @@ function RaceChart({ books, metric, dates, highlighted, highlight }) {
         })}
         {index >= 0 && <path pointerEvents="none" stroke="var(--muted)" strokeDasharray="3 4" d={`M${x(index)} 0v${height}`} />}
       </svg>
+      {overlap && <p>All {lines.length} books share one line.</p>}
       {index >= 0 && <div className="probe" role="status" style={index > last / 2 ? { left: 0 } : { right: 0 }}>
         <ChartReadout active label={dates[index]} metric={metric} books={books}
           payload={lines.map(line => ({ dataKey: line.name, value: line.values[index] }))} />

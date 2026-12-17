@@ -211,6 +211,16 @@ test("the first close shows published costs, including zero and unavailable valu
   assert.doesNotMatch(opening([first]), /class="trace"|NaN|Infinity/);
 });
 
+test("coincident lines keep the dashed benchmark visible and disclose the overlap", () => {
+  const strategies = sample.strategies.map(b => ({ ...b, cum_ret: 0,
+    series: b.series.map(p => ({ ...p, cum_ret: 0 })) }));
+  const html = render({ ...sample, strategies }, { sample: true });
+  const layers = [...html.matchAll(/data-series="([^"]+)"/g)].map(match => match[1]);
+  assert.equal(layers.at(-1), "buy_and_hold");
+  assert.match(html, /All 8 books share one line/);
+  assert.doesNotMatch(render(sample), /share one line/);
+});
+
 test("tied books share rank, excluding the benchmark and unknown returns", () => {
   const strategies = sample.strategies.map(b => ({ ...b, cum_ret: null }));
   strategies.find(b => b.name === "buy_and_hold").cum_ret = .25;
