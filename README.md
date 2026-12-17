@@ -45,7 +45,7 @@ flowchart LR
     CDN --> UI[React dashboard]
 ```
 
-**Stack:** Python 3.12 on Lambda, pandas/NumPy, DynamoDB, SSM Parameter Store, EventBridge Scheduler, S3/CloudFront, AWS SAM, React, Vite, and Recharts. Research tools also run on Python 3.11. CI tests both Python versions and builds the dashboard with Node.js 22.
+**Stack:** Python 3.12 on Lambda, pandas/NumPy, DynamoDB, SSM Parameter Store, EventBridge Scheduler, S3/CloudFront, AWS SAM, React, Vite, and SVG charts. Research tools also run on Python 3.11. CI tests both Python versions and builds the dashboard with Node.js 22.
 
 New York session times come from the broker calendar. Decisions start 20 minutes before close and the executor opens 15 minutes before close (15:40/15:45 normally, 12:40/12:45 on a 13:00 close). Both schedules run weekday candidates. Calendar and clock gates suppress holidays and the wrong window. The reporter runs at 17:15. The health check follows the 17:45 publication deadline.
 
