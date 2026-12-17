@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { buildPlot, tradingDates } from "./race.js";
+import { buildPlot, standingsAt, tradingDates } from "./race.js";
 
 function book(name, points) {
   return { name, series: points.map(([day, cum_ret, cum_pnl]) => ({
@@ -9,6 +9,29 @@ function book(name, points) {
 }
 
 const plot = (books, metric = "ret") => buildPlot(books, tradingDates(books), metric, 320);
+
+test("replay ranks a common trading date without leaking future peaks or today's balances", () => {
+  const books = [
+    { ...book("A", [[1, .01, 10], [2, .05, 50]]), cash: 90, positions: { SIM01: 4 }, cum_ret: .05 },
+    book("B", [[1, .02, 20], [2, .01, 10]]),
+  ];
+  const first = standingsAt(books, "2026-10-01");
+  assert.deepEqual(first.map(b => [b.name, b.cum_ret, b.cum_pnl]), [["B", .02, 20], ["A", .01, 10]]);
+  assert.deepEqual(first[1].series, [books[0].series[0]]);
+  assert.equal(first[1].cash, undefined);
+  assert.equal(first[1].positions, undefined);
+  assert.equal(standingsAt(books, null), books);
+  assert.equal(books[0].series.length, 2);
+});
+
+test("replay keeps true zeroes and ties separate from gaps and later starts", () => {
+  const books = [book("A", [[1, .1, 10], [3, .2, 20]]), book("B", [[3, -.2, -20]]),
+    book("D", [[2, 0, null]]), book("C", [[2, 0, 0]]), book("E", [[2, null, 3]])];
+  const day = standingsAt(books, "2026-10-02");
+  assert.deepEqual(day.map(b => [b.name, b.cum_ret, b.cum_pnl]), [
+    ["C", 0, 0], ["D", 0, null], ["A", undefined, undefined], ["B", undefined, undefined], ["E", null, 3],
+  ]);
+});
 
 test("flat returns use a bounded scale around zero", () => {
   const flat = book("A", [[1, 0, 0], [2, 0, 0]]);

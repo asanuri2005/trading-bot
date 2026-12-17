@@ -211,6 +211,16 @@ test("the first close shows published costs, including zero and unavailable valu
   assert.doesNotMatch(opening([first]), /class="trace"|NaN|Infinity/);
 });
 
+test("replay starts at the latest published close and waits for two trading days", () => {
+  const html = render(sample);
+  assert.match(html, /type="range" min="0" max="19".*aria-label="Replay day" aria-valuetext="Oct 28, 2026" value="19"/);
+  assert.doesNotMatch(html, /Replay ·|<clipPath/);
+  for (const count of [0, 1]) {
+    const strategies = sample.strategies.map(b => ({ ...b, series: b.series.slice(0, count) }));
+    assert.doesNotMatch(render({ ...sample, strategies }), /Replay day/);
+  }
+});
+
 test("coincident lines keep the dashed benchmark visible and disclose the overlap", () => {
   const strategies = sample.strategies.map(b => ({ ...b, cum_ret: 0,
     series: b.series.map(p => ({ ...p, cum_ret: 0 })) }));

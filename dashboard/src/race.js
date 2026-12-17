@@ -1,6 +1,19 @@
+import { byReturn } from "./metrics.js";
+
 // Align by trading date, never by a book's index into its own series.
 export function tradingDates(books) {
   return [...new Set(books.flatMap(b => (b.series || []).map(p => p.date)).filter(Boolean))].sort();
+}
+
+// Today's positions, cash and costs aren't part of the daily series. Only
+// expose the history through the selected close, including for drawdown.
+export function standingsAt(books, date) {
+  if (!date) return books;
+  return byReturn(books.map(({ name, display, series }) => {
+    const history = (series || []).filter(point => point.date <= date);
+    const point = history.findLast(p => p.date === date);
+    return { name, display, series: history, cum_ret: point?.cum_ret, cum_pnl: point?.cum_pnl };
+  }));
 }
 
 const shortDate = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", timeZone: "UTC" });
