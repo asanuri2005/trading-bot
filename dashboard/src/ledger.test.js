@@ -194,6 +194,8 @@ test("history opens at the latest close with one focusable day and signed strate
   assert.equal((grid.match(/class="window-day"/g) || []).length, 20);
   assert.equal((grid.match(/tabindex="0"/gi) || []).length, 1);
   assert.match(grid, /Oct 28, 2026" aria-pressed="true"/);
+  assert.match(grid, /aria-pressed="true" aria-describedby="window-results"/);
+  assert.match(grid, /aria-label="View standings for Oct 28, 2026"/);
   assert.match(grid, /\+3\.86 pp.*-1\.17 pp/);
   assert.match(grid, /2 of 7 ahead/);
 });
@@ -204,6 +206,7 @@ test("history waits for two closes and doesn't count unavailable comparisons as 
   for (const n of [0, 1]) {
     assert.match(view(n), /Benchmark comparisons appear after two closes/);
     assert.doesNotMatch(view(n), /class="window-day"/);
+    assert.doesNotMatch(view(n), /View standings/);
   }
   assert.match(view(2), /class="unknown">—.*No comparable returns/);
 });

@@ -403,6 +403,14 @@ function Comparison({ books, start, budget, display }) {
   const benchmark = standings.find(b => b.name === "buy_and_hold");
   const { leaders, gap } = leaderGap(standings, twins);
   const runnerUp = standings.find(b => Number.isFinite(b.cum_ret) && !leaders.includes(b));
+  function viewStandings(day) {
+    replay.seek(day);
+    const slider = replay.slider.current;
+    slider.focus({ preventScroll: true });
+    // On phones bring the chosen date and standings into view together.
+    const compact = window.matchMedia("(max-width: 940px), (max-height: 650px)").matches;
+    slider.closest(compact ? ".timeline" : "#comparison").scrollIntoView();
+  }
   return <>
     <section className="panel" id="comparison" aria-label="Simulated books">
       <div className={switching ? "race switching" : "race"} data-playing={replay.playing}>
@@ -425,7 +433,7 @@ function Comparison({ books, start, budget, display }) {
           of {display(runnerUp.name)} by {percentagePoints(gap)}</span>}
       </div>
     </section>
-    <History books={books} dates={dates} Mark={Dot} />
+    <History books={books} dates={dates} Mark={Dot} onView={viewStandings} />
   </>;
 }
 

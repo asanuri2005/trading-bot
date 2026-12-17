@@ -29,11 +29,11 @@ function useCloseWindow(dates) {
 
   useEffect(() => {
     if (index < 0) setSelection(null);
-    if (focusDay.current) {
+    if (focusDay.current || grid.current.contains(document.activeElement)) {
       grid.current.querySelector('[aria-pressed="true"]').focus();
       focusDay.current = false;
     }
-  }, [index]);
+  }, [index, dates[day]]);
 
   function pick(i, from = start) {
     if (i < 0 || i > last || i === day) return;
@@ -51,12 +51,19 @@ function useCloseWindow(dates) {
   return { grid, day, start, end, count, pick, navigate };
 }
 
-function WindowGrid({ rows, dates, Mark }) {
+function WindowGrid({ rows, dates, Mark, onView }) {
   const { grid, day, start, end, count, pick, navigate } = useCloseWindow(dates);
   const current = rows.map(row => row.gaps[day]);
   const known = current.filter(Number.isFinite).length;
   const ahead = current.filter(gap => gap > 0).length;
   const selected = dayLabel(dates[day], true);
+
+  // A click or keyboard focus pins the day while the pointer moves to
+  // View standings. Ignore touch scrolling and stationary pointer events.
+  function preview(event, i) {
+    if (event.pointerType === "mouse" && !event.buttons && (event.movementX || event.movementY)
+        && !grid.current.contains(document.activeElement)) pick(i);
+  }
 
   function page(earlier) {
     return <button aria-label={earlier ? "Earlier closes" : "Later closes"}
@@ -68,7 +75,7 @@ function WindowGrid({ rows, dates, Mark }) {
     </button>;
   }
 
-  return <>
+  return <div className={dates.length <= 8 ? "short-history" : undefined}>
     <div className="head">
       <div>
         <h2 id="history-title">Against buy &amp; hold</h2>
@@ -79,22 +86,24 @@ function WindowGrid({ rows, dates, Mark }) {
       </div>
     </div>
     <div className="windows" role="group" ref={grid} aria-label="Trading days" onKeyDown={navigate}
-      style={{ "--days": count, "--books": rows.length }}>
-      <div className="window-names">
+      style={{ "--days": count, "--books": rows.length, "--column": day - start }}>
+      <div className="window-names" id="window-results">
         <span>Strategy</span>
         {rows.map(({ book }, i) => <div key={book.name}>
           <Mark name={book.name} /><span>{book.display || book.name}</span>
-          <span className="visually-hidden"> {signedGap(current[i])} vs. buy &amp; hold on {selected}</span>
+          <span className="visually-hidden"> {signedGap(current[i])}</span>
         </div>)}
       </div>
       {dates.slice(start, end).map((date, offset) => {
         const i = start + offset;
         return <button key={date} className="window-day" aria-label={dayLabel(date, true)}
-          aria-pressed={day === i} tabIndex={day === i ? 0 : -1} onClick={() => pick(i)}>
+          aria-pressed={day === i} aria-describedby={day === i ? "window-results" : undefined}
+          tabIndex={day === i ? 0 : -1} onPointerMove={e => preview(e, i)} onClick={() => pick(i)}>
           <time dateTime={date}>{Number(date.slice(-2)) || "—"}</time>
-          {rows.map(({ book, gaps }) => {
+          {rows.map(({ book, gaps }, row) => {
             const gap = gaps[i];
-            return <span key={book.name} className={gap == null ? "unknown" : gap > 0 ? "lit" : "unlit"}>
+            return <span key={book.name} className={gap == null ? "unknown" : gap > 0 ? "lit" : "unlit"}
+              style={gap > 0 ? { "--delay": (offset + row) / (count + rows.length) } : undefined}>
               {gap == null ? "—" : gap === 0 ? "=" : null}
             </span>;
           })}
@@ -107,14 +116,20 @@ function WindowGrid({ rows, dates, Mark }) {
     </div>
     <div className="head history-foot">
       <span role="status">{known ? `${ahead} of ${known} ahead` : "No comparable returns"} · {dayLabel(dates[day])}</span>
+      <button aria-label={"View standings for " + selected} onClick={() => onView(day)}>
+        View standings
+        <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
+          <path d="M8 14V2M2 8l6-6 6 6" fill="none" stroke="currentColor" strokeWidth="1.6" />
+        </svg>
+      </button>
     </div>
-  </>;
+  </div>;
 }
 
-export function History({ books, dates, Mark }) {
+export function History({ books, dates, Mark, onView }) {
   const rows = useMemo(() => benchmarkHistory(books, dates), [books, dates]);
   return <section id="record" aria-labelledby="history-title">
-    {dates.length > 1 && rows.length ? <WindowGrid rows={rows} dates={dates} Mark={Mark} /> : <>
+    {dates.length > 1 && rows.length ? <WindowGrid rows={rows} dates={dates} Mark={Mark} onView={onView} /> : <>
       <h2 id="history-title">Close history</h2>
       <p>{dates.length < 2 ? "Benchmark comparisons appear after two closes." : "No strategies to compare."}</p>
     </>}
