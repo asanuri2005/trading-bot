@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { buildPlot, markerAt, replayProgress, standingsAt, tradingDates } from "./race.js";
+import { benchmarkHistory, buildPlot, markerAt, replayProgress, signedGap, standingsAt, tradingDates } from "./race.js";
 
 function book(name, points) {
   return { name, series: points.map(([day, cum_ret, cum_pnl]) => ({
@@ -9,6 +9,25 @@ function book(name, points) {
 }
 
 const plot = (books, metric = "ret") => buildPlot(books, tradingDates(books), metric, 320);
+
+test("history compares only shared closes and keeps the latest strategy order", () => {
+  const books = [
+    book("B", [[2, .25], [3, .5], [4, 0]]),
+    book("buy_and_hold", [[4, 0], [2, .125], [1, -.125]]),
+    book("A", [[1, -.25], [2, null], [4, 1e-15]]),
+  ];
+  const dates = tradingDates(books);
+  const rows = benchmarkHistory(books, dates);
+  assert.deepEqual(rows.map(r => r.book.name), ["B", "A"]);
+  assert.deepEqual(rows[0].gaps, [null, .125, null, 0]);
+  assert.deepEqual(rows[1].gaps, [-.125, null, null, 0]);
+  assert.deepEqual(benchmarkHistory([books[0]], dates)[0].gaps, [null, null, null, null]);
+});
+
+test("signed percentage point gaps distinguish small differences, ties and missing values", () => {
+  assert.deepEqual([.01, -.005, .000001, -.000001, 0, null].map(signedGap),
+    ["+1.00 pp", "-0.50 pp", "+<0.01 pp", "-<0.01 pp", "0.00 pp", "—"]);
+});
 
 test("playback moves steadily between closes and reduced motion only steps whole days", () => {
   for (const duration of [150, 615]) {

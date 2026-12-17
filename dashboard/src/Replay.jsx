@@ -1,10 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import { dayLabel, replayProgress } from "./race";
 
-const fullDate = new Intl.DateTimeFormat("en-US", {
-  month: "short", day: "numeric", year: "numeric", timeZone: "UTC",
-});
-
 export function useReplay(dates) {
   const slider = useRef(null);
   // Anchor a historical selection to its date across refreshes. A null
@@ -35,8 +31,7 @@ export function useReplay(dates) {
     run(true);
   }
   const date = dates[day];
-  const time = Date.parse(date);
-  const label = Number.isFinite(time) ? fullDate.format(time) : "—";
+  const label = dayLabel(date, true);
   const duration = Math.min(615, Math.max(150, 15500 / dates.length));
   return { slider, day, last, past, date, label, seek, playing, toggle, duration,
     select, next: dates[day + 1] };

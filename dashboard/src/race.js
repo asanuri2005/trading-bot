@@ -1,4 +1,4 @@
-import { byReturn } from "./metrics.js";
+import { bookStats, byReturn, percentagePoints } from "./metrics.js";
 
 // Align by trading date, never by a book's index into its own series.
 export function tradingDates(books) {
@@ -14,6 +14,28 @@ export function standingsAt(books, date) {
     const point = history.findLast(p => p.date === date);
     return { name, display, series: history, cum_ret: point?.cum_ret, cum_pnl: point?.cum_pnl };
   }));
+}
+
+// Use the same comparison as the expanded standings, matching by close.
+// A day before a book launched or without a reference is not a loss.
+export function benchmarkHistory(books, dates) {
+  const points = book => new Map((book?.series || []).map(p => [p.date, p]));
+  const reference = points(books.find(b => b.name === "buy_and_hold"));
+  return books.filter(b => b.name !== "buy_and_hold").map(book => {
+    const series = points(book);
+    const gaps = dates.map(date => {
+      const { gap } = bookStats(series.get(date) || {}, reference.get(date));
+      return gap != null && Math.abs(gap) < 1e-10 ? 0 : gap;
+    });
+    return { book, gaps };
+  });
+}
+
+export function signedGap(gap) {
+  if (!Number.isFinite(gap)) return "—";
+  if (!gap) return percentagePoints(0);
+  const amount = Math.abs(gap);
+  return (gap > 0 ? "+" : "-") + (amount < .00005 ? "<0.01 pp" : percentagePoints(amount));
 }
 
 // Slow slightly at each close without stopping. Reduced motion advances
@@ -32,9 +54,10 @@ export function markerAt(ys, cursor) {
 }
 
 const shortDate = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", timeZone: "UTC" });
-export function dayLabel(date) {
+const fullDate = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", year: "numeric", timeZone: "UTC" });
+export function dayLabel(date, withYear = false) {
   const time = Date.parse(date);
-  return Number.isFinite(time) ? shortDate.format(time) : "—";
+  return Number.isFinite(time) ? (withYear ? fullDate : shortDate).format(time) : "—";
 }
 
 // Tick units are dollars or percentage points. Include the zero baseline in both.
