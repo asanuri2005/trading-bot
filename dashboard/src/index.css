@@ -115,6 +115,11 @@ button:disabled { color: var(--muted); border-color: var(--line); background: tr
 .chart { position: relative; min-width: 0; margin: 20px 0; }
 .chart svg[role="slider"] { display: block; width: 100%; cursor: crosshair; touch-action: pan-y; }
 .chart text { font: 12px var(--sans); fill: var(--muted); }
+.picked .trace { stroke-width: 4px; }
+.muted .trace { stroke-width: 1.65px; opacity: .78; }
+.muted .point { opacity: .78; }
+.book[data-highlighted=true] summary,.opening [data-highlighted=true] { background: #202e4b; }
+.standings { position: relative; }
 .probe { position: absolute; z-index: 2; top: 0; pointer-events: none; }
 .readout { background: var(--panel-2); border: 1px solid var(--line); border-radius: 10px;
   padding: 10px 12px; font-size: 12px; width: max-content; max-width: min(340px, calc(91vw - 70px)); }
@@ -192,6 +197,12 @@ footer { border-top: 1px solid var(--line); padding: 44px 0 54px; display: grid;
   grid-template-columns: auto 1fr 1fr; gap: 30px; overflow-wrap: anywhere; }
 footer .wordmark { color: var(--peach); align-self: start; justify-self: start; }
 @media (prefers-reduced-motion: no-preference) {
+  .trace { transition: stroke-width .18s, opacity .18s; }
+  .point { transition: opacity .18s; }
+  .switching .trace { transition: d .46s cubic-bezier(.25,.8,.2,1),stroke-width .18s,opacity .18s; }
+  .switching .point { transition: transform .46s cubic-bezier(.25,.8,.2,1),opacity .18s; }
+  .who,.opening > div { transition: transform .2s, background-color .2s; }
+  .book[data-highlighted=true] .who,.opening [data-highlighted=true] { transform: translateX(3px); }
   .sky,.sky > div,.intro { transition: transform .18s ease-out, opacity .2s ease-out; }
   .sky { transform: translateY(calc(var(--progress,0) * 9%)); }
   .sky .dusk { opacity: calc(var(--progress,0) * 1.55); }
