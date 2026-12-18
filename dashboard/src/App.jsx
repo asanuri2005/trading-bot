@@ -94,21 +94,37 @@ function RaceChart({ books, metric, dates, highlighted, highlight, replay, curso
     return () => observer.disconnect();
   }, []);
 
+  const clear = React.useCallback(() => {
+    inspect(null);
+    highlight(null);
+  }, [highlight]);
+  const showing = index >= 0;
+  useEffect(() => {
+    if (!showing) return;
+    function dismiss(event) {
+      if (!area.current?.contains(event.target)) clear();
+    }
+    document.addEventListener("pointerdown", dismiss, true);
+    return () => document.removeEventListener("pointerdown", dismiss, true);
+  }, [showing, clear]);
+
   function probe(event) {
     const box = event.currentTarget.getBoundingClientRect();
     const px = (event.clientX - box.left) * width / box.width;
     const py = (event.clientY - box.top) * (height + 50) / box.height - 12;
     const i = Math.max(0, Math.min(day, Math.round(last * (px - left) / (right - left))));
-    inspect(dates[i]);
+    // Touch capture can keep targeting the original point through an entire drag.
+    const touch = event.pointerType === "touch";
+    const target = touch ? document.elementFromPoint(event.clientX, event.clientY) : event.target;
+    if (!event.currentTarget.contains(target)) return clear();
     // Prefer the path under the pointer between dates, then the nearest mark.
-    const hit = event.target.closest("[data-series]");
+    const hit = target.closest("[data-series]");
     const distance = line => line.ys[i] == null ? Infinity : Math.abs(py - line.ys[i]);
     const nearest = lines.reduce((a, b) => distance(b) < distance(a) ? b : a);
-    highlight(hit?.dataset.series || (distance(nearest) < 12 ? nearest.name : null));
-  }
-  function clear() {
-    inspect(null);
-    highlight(null);
+    const name = hit?.dataset.series || (distance(nearest) < 12 ? nearest.name : null);
+    if (touch && showing && !name && event.type === "pointerdown") return clear();
+    inspect(dates[i]);
+    highlight(name);
   }
   function navigate(event) {
     if (event.key === "Escape") return clear();
@@ -128,7 +144,7 @@ function RaceChart({ books, metric, dates, highlighted, highlight, replay, curso
         aria-valuenow={index < 0 ? day + 1 : index + 1} aria-valuetext={dates[index] || dates[day]}
         onFocus={e => { if (e.target.matches(":focus-visible")) inspect(dates[day]); }}
         onBlur={clear} onKeyDown={navigate} onPointerMove={probe} onPointerDown={probe}
-        onPointerLeave={e => { if (e.pointerType !== "touch") clear(); }}>
+        onPointerCancel={clear} onPointerLeave={e => { if (e.pointerType !== "touch") clear(); }}>
         {plot.ticks.map(tick => <g key={tick} transform={`translate(0 ${y(tick)})`}>
           <text x={left - 10} y={4} textAnchor="end">{plot.label(tick)}</text>
           <path d={`M${left} 0H${right}`} stroke={tick ? "var(--line)" : "#626d81"}

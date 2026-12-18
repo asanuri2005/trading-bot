@@ -66,6 +66,31 @@ async function run() {
     const sun = $(".sun canvas").getBoundingClientRect();
     check(Math.abs((sun.width / 426) / (sun.height / 420) - 1) < .01, "Round sun at " + width);
   }
+  await show(390, 844);
+  $("#comparison").scrollIntoView();
+  await settle();
+  const tip = name => $('.chart [data-series="' + name + '"] .point');
+  function touch(target, type, at = target) {
+    const rect = at.getBoundingClientRect();
+    target.dispatchEvent(new win.PointerEvent(type, { bubbles: true, pointerType: "touch",
+      clientX: rect.left + rect.width / 2, clientY: rect.top + rect.height / 2 }));
+  }
+  const first = tip("ml_logreg");
+  touch(first, "pointerdown");
+  await settle();
+  check(!!$(".probe"), "Tap opens chart values");
+  // Implicit touch capture keeps the event target on the original mark.
+  touch(first, "pointermove", tip("ml_gbt"));
+  await settle();
+  check($(".picked")?.dataset.series === "ml_gbt", "Drag follows the current line");
+  touch(first, "pointercancel");
+  await settle();
+  check(!$(".probe") && !$(".picked"), "Scroll cancellation clears chart values");
+  touch(first, "pointerdown");
+  await settle();
+  touch($(".lead"), "pointerdown");
+  await settle();
+  check(!$(".probe") && !$(".picked"), "Outside tap dismisses chart values");
   log.dataset.complete = "true";
 }
 </script>
