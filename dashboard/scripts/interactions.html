@@ -54,7 +54,7 @@ async function run() {
   for (const id of ["orders", "targets", "orders"]) {
     $('nav a[href="#' + id + '"]').click();
     await settle();
-    check($("nav a[aria-current]").hash === "#" + id, "Active link at the bottom of the page: " + id);
+    check($("nav a[aria-current]").hash === "#" + id, "Active link at the bottom of the page for " + id);
   }
 
   await show(844, 390);
@@ -106,6 +106,45 @@ async function run() {
   await waitFor(() => !$(".replay-note"));
   await settle();
   check(win.document.activeElement === $(".track input"), "Keyboard focus survives the end of replay");
+
+  await show(1366, 640);
+  $("#record").scrollIntoView();
+  await settle();
+  const column = day => $('.window-day[aria-label="Oct ' + day + ', 2026"]');
+  // Button clicks don't focus their target on every browser.
+  column(8).click();
+  await settle();
+  column(23).dispatchEvent(new win.PointerEvent("pointermove", {
+    bubbles: true, pointerType: "mouse", movementX: 5,
+  }));
+  await settle();
+  check(column(8).getAttribute("aria-pressed") === "true", "A click pins the close through pointer movement");
+  $(".history-foot button").click();
+  await settle();
+  await Promise.all($(".standings").getAnimations({ subtree: true })
+    .filter(animation => animation.id === "rank").map(animation => animation.finished));
+  const rows = win.document.querySelectorAll(".book summary");
+  check(rows.length === 8 && [...rows].every(row => {
+    const rect = row.getBoundingClientRect();
+    return rect.top >= $(".mast").getBoundingClientRect().bottom && rect.bottom <= win.innerHeight;
+  }), "All standings visible on a short laptop screen");
+
+  $("#record").scrollIntoView();
+  column(28).click();
+  await settle();
+  column(28).focus();
+  $("#orders").scrollIntoView();
+  await settle();
+  const next = "2026-10-29";
+  win.render({ ...sample, experiment_id: "check-" + serial, as_of: next,
+    strategies: sample.strategies.map(b => ({
+      ...b, series: [...b.series, { ...b.series.at(-1), date: next }],
+    })),
+  });
+  await waitFor(() => column(29));
+  await settle();
+  check($("#record").getBoundingClientRect().bottom < 0, "A new close preserves the reader's scroll position");
+  check(win.document.activeElement === column(29), "The selected day retains keyboard focus on refresh");
   log.dataset.complete = "true";
 }
 </script>

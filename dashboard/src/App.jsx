@@ -423,9 +423,10 @@ function Comparison({ books, start, budget, display }) {
     replay.seek(day);
     const slider = replay.slider.current;
     slider.focus({ preventScroll: true });
-    // On phones bring the chosen date and standings into view together.
-    const compact = window.matchMedia("(max-width: 940px), (max-height: 650px)").matches;
-    slider.closest(compact ? ".timeline" : "#comparison").scrollIntoView();
+    // In the single column layout the standings follow the timeline.
+    // In two columns they start beside the top of the chart.
+    const stacked = window.matchMedia("(max-width: 940px)").matches;
+    slider.closest(stacked ? ".timeline" : "#comparison").scrollIntoView();
   }
   return <>
     <section className="panel" id="comparison" aria-label="Simulated books">
