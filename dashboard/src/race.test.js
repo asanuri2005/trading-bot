@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { benchmarkHistory, buildPlot, markerAt, replayProgress, signedGap, standingsAt, tradingDates } from "./race.js";
+import { benchmarkHistory, buildPlot, markerAt, replayLead, replayProgress, signedGap, standingsAt, tradingDates } from "./race.js";
 
 function book(name, points) {
   return { name, series: points.map(([day, cum_ret, cum_pnl]) => ({
@@ -9,6 +9,18 @@ function book(name, points) {
 }
 
 const plot = (books, metric = "ret") => buildPlot(books, tradingDates(books), metric, 320);
+
+test("replay uses the selected close's ranks even if the leaders diverge later", () => {
+  const books = [book("A", [[1, .03], [2, -.01]]), book("B", [[1, .03], [2, .02]]),
+    book("C", [[1, .01], [2, .03]]), book("D", [[2, .02]])];
+  const first = standingsAt(books, "2026-10-01");
+  const { leaders, gap } = replayLead(first);
+  assert.deepEqual(leaders.map(b => b.name), ["A", "B"]);
+  assert.ok(Math.abs(gap - .02) < 1e-10);
+  assert.equal(replayLead(first.filter(b => b.name !== "C")).gap, null);
+  assert.equal(replayLead(standingsAt(books, "2026-09-30")).gap, null);
+  assert.deepEqual(replayLead(standingsAt(books, "2026-10-02")).leaders.map(b => b.name), ["C"]);
+});
 
 test("history compares only shared closes and keeps the latest strategy order", () => {
   const books = [

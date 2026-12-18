@@ -1,0 +1,150 @@
+<!doctype html>
+<!-- Run npm run dev in dashboard and open /scripts/interactions.html.
+     This page exercises the real ledger in the current browser, with sample data only. -->
+<meta charset="utf-8">
+<title>Paper Ledger interaction checks</title>
+<div id="root"></div>
+<script type="module">
+if (location.search === "?frame") {
+  const { default: React } = await import("react");
+  const { createRoot } = await import("react-dom/client");
+  const { Ledger } = await import("../src/App.jsx");
+  await import("../src/index.css");
+  document.documentElement.style.scrollBehavior = "auto";
+  const root = createRoot(document.querySelector("#root"));
+  window.render = data => root.render(React.createElement(Ledger, { data, sample: true }));
+} else {
+  run().catch(error => document.querySelector("#root").textContent = error.stack || error);
+}
+
+async function run() {
+  const sample = await (await fetch("/sample-data.json")).json();
+  const log = document.querySelector("#root");
+  const frame = document.createElement("iframe");
+  frame.src = "?frame";
+  document.body.append(frame);
+  const win = frame.contentWindow;
+  const $ = selector => win.document.querySelector(selector);
+  const settle = () => new Promise(resolve => win.requestAnimationFrame(() =>
+    win.requestAnimationFrame(() => win.requestAnimationFrame(resolve))));
+  async function waitFor(condition) {
+    const limit = performance.now() + 6000;
+    while (!condition()) {
+      if (performance.now() > limit) throw Error("Timed out waiting for " + condition);
+      await new Promise(resolve => setTimeout(resolve, 20));
+    }
+  }
+  let serial = 0;
+  async function show(width, height, data = sample) {
+    frame.width = width;
+    frame.height = height;
+    const experiment_id = "check-" + ++serial;
+    win.render({ ...data, experiment_id });
+    await waitFor(() => $("footer")?.textContent.includes(experiment_id));
+    win.scrollTo(0, 0);
+    await settle();
+  }
+  function check(ok, name) {
+    const line = document.createElement("div");
+    line.textContent = (ok ? "PASS " : "FAIL ") + name;
+    log.append(line);
+  }
+  await waitFor(() => win.render);
+  await show(1280, 1350, { ...sample, trades: [], targets: [] });
+  for (const id of ["orders", "targets", "orders"]) {
+    $('nav a[href="#' + id + '"]').click();
+    await settle();
+    check($("nav a[aria-current]").hash === "#" + id, "Active link at the bottom of the page for " + id);
+  }
+
+  await show(844, 390);
+  const link = $('nav a[href="#comparison"]');
+  const box = link.getBoundingClientRect();
+  check(link.contains(win.document.elementFromPoint(box.x + 5, box.y + 10)), "Landscape header is clickable");
+  for (const width of [820, 2560]) {
+    await show(width, 1080);
+    const sun = $(".sun canvas").getBoundingClientRect();
+    check(Math.abs((sun.width / 426) / (sun.height / 420) - 1) < .01, "Round sun at " + width);
+  }
+  await show(390, 844);
+  $("#comparison").scrollIntoView();
+  await settle();
+  const tip = name => $('.chart [data-series="' + name + '"] .point');
+  function touch(target, type, at = target) {
+    const rect = at.getBoundingClientRect();
+    target.dispatchEvent(new win.PointerEvent(type, { bubbles: true, pointerType: "touch",
+      clientX: rect.left + rect.width / 2, clientY: rect.top + rect.height / 2 }));
+  }
+  const first = tip("ml_logreg");
+  touch(first, "pointerdown");
+  await settle();
+  check(!!$(".probe"), "Tap opens chart values");
+  // Implicit touch capture keeps the event target on the original mark.
+  touch(first, "pointermove", tip("ml_gbt"));
+  await settle();
+  check($(".picked")?.dataset.series === "ml_gbt", "Drag follows the current line");
+  touch(first, "pointercancel");
+  await settle();
+  check(!$(".probe") && !$(".picked"), "Scroll cancellation clears chart values");
+  touch(first, "pointerdown");
+  await settle();
+  touch($(".lead"), "pointerdown");
+  await settle();
+  check(!$(".probe") && !$(".picked"), "Outside tap dismisses chart values");
+
+  const book = (name, cum_ret) => ({
+    name, cum_ret, positions: { SIM01: 1 },
+    series: sample.strategies[0].series.slice(0, 2).map(({ date }) => ({ date, cum_ret })),
+  });
+  await show(1280, 900, { ...sample, strategies: [book("A", .03), book("B", .03), book("C", .01)] });
+  const lead = "A & B ahead of C by 2.00 pp";
+  check($(".lead").textContent.includes(lead), "Matching leaders at latest close");
+  $(".play").click();
+  await waitFor(() => $(".replay-note button"));
+  $(".replay-note button").focus();
+  check($(".lead").textContent.includes(lead), "Matching leaders during replay");
+  await waitFor(() => !$(".replay-note"));
+  await settle();
+  check(win.document.activeElement === $(".track input"), "Keyboard focus survives the end of replay");
+
+  await show(1366, 640);
+  $("#record").scrollIntoView();
+  await settle();
+  const column = day => $('.window-day[aria-label="Oct ' + day + ', 2026"]');
+  // Button clicks don't focus their target on every browser.
+  column(8).click();
+  await settle();
+  column(23).dispatchEvent(new win.PointerEvent("pointermove", {
+    bubbles: true, pointerType: "mouse", movementX: 5,
+  }));
+  await settle();
+  check(column(8).getAttribute("aria-pressed") === "true", "A click pins the close through pointer movement");
+  $(".history-foot button").click();
+  await settle();
+  await Promise.all($(".standings").getAnimations({ subtree: true })
+    .filter(animation => animation.id === "rank").map(animation => animation.finished));
+  const rows = win.document.querySelectorAll(".book summary");
+  check(rows.length === 8 && [...rows].every(row => {
+    const rect = row.getBoundingClientRect();
+    return rect.top >= $(".mast").getBoundingClientRect().bottom && rect.bottom <= win.innerHeight;
+  }), "All standings visible on a short laptop screen");
+
+  $("#record").scrollIntoView();
+  column(28).click();
+  await settle();
+  column(28).focus();
+  $("#orders").scrollIntoView();
+  await settle();
+  const next = "2026-10-29";
+  win.render({ ...sample, experiment_id: "check-" + serial, as_of: next,
+    strategies: sample.strategies.map(b => ({
+      ...b, series: [...b.series, { ...b.series.at(-1), date: next }],
+    })),
+  });
+  await waitFor(() => column(29));
+  await settle();
+  check($("#record").getBoundingClientRect().bottom < 0, "A new close preserves the reader's scroll position");
+  check(win.document.activeElement === column(29), "The selected day retains keyboard focus on refresh");
+  log.dataset.complete = "true";
+}
+</script>

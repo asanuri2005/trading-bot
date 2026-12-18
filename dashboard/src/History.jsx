@@ -30,7 +30,9 @@ function useCloseWindow(dates) {
   useEffect(() => {
     if (index < 0) setSelection(null);
     if (focusDay.current || grid.current.contains(document.activeElement)) {
-      grid.current.querySelector('[aria-pressed="true"]').focus();
+      // Only keyboard navigation should scroll. A publication may move
+      // focus to the newest close while the reader is down at Orders.
+      grid.current.querySelector('[aria-pressed="true"]').focus({ preventScroll: !focusDay.current });
       focusDay.current = false;
     }
   }, [index, dates[day]]);
@@ -58,10 +60,11 @@ function WindowGrid({ rows, dates, Mark, onView }) {
   const ahead = current.filter(gap => gap > 0).length;
   const selected = dayLabel(dates[day], true);
 
-  // A click or keyboard focus pins the day while the pointer moves to
-  // View standings. Ignore touch scrolling and stationary pointer events.
+  // Clicking a button doesn't focus it in every browser. Keep hover from
+  // changing the selection on the way out of the grid to View standings.
+  const pinned = useRef(false);
   function preview(event, i) {
-    if (event.pointerType === "mouse" && !event.buttons && (event.movementX || event.movementY)
+    if (!pinned.current && event.pointerType === "mouse" && !event.buttons && (event.movementX || event.movementY)
         && !grid.current.contains(document.activeElement)) pick(i);
   }
 
@@ -86,6 +89,7 @@ function WindowGrid({ rows, dates, Mark, onView }) {
       </div>
     </div>
     <div className="windows" role="group" ref={grid} aria-label="Trading days" onKeyDown={navigate}
+      onPointerLeave={() => { pinned.current = false; }}
       style={{ "--days": count, "--books": rows.length, "--column": day - start }}>
       <div className="window-names" id="window-results">
         <span>Strategy</span>
@@ -98,7 +102,8 @@ function WindowGrid({ rows, dates, Mark, onView }) {
         const i = start + offset;
         return <button key={date} className="window-day" aria-label={dayLabel(date, true)}
           aria-pressed={day === i} aria-describedby={day === i ? "window-results" : undefined}
-          tabIndex={day === i ? 0 : -1} onPointerMove={e => preview(e, i)} onClick={() => pick(i)}>
+          tabIndex={day === i ? 0 : -1} onPointerMove={e => preview(e, i)}
+          onClick={() => { pinned.current = true; pick(i); }}>
           <time dateTime={date}>{Number(date.slice(-2)) || "—"}</time>
           {rows.map(({ book, gaps }, row) => {
             const gap = gaps[i];
