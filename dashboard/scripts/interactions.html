@@ -91,6 +91,21 @@ async function run() {
   touch($(".lead"), "pointerdown");
   await settle();
   check(!$(".probe") && !$(".picked"), "Outside tap dismisses chart values");
+
+  const book = (name, cum_ret) => ({
+    name, cum_ret, positions: { SIM01: 1 },
+    series: sample.strategies[0].series.slice(0, 2).map(({ date }) => ({ date, cum_ret })),
+  });
+  await show(1280, 900, { ...sample, strategies: [book("A", .03), book("B", .03), book("C", .01)] });
+  const lead = "A & B ahead of C by 2.00 pp";
+  check($(".lead").textContent.includes(lead), "Matching leaders at latest close");
+  $(".play").click();
+  await waitFor(() => $(".replay-note button"));
+  $(".replay-note button").focus();
+  check($(".lead").textContent.includes(lead), "Matching leaders during replay");
+  await waitFor(() => !$(".replay-note"));
+  await settle();
+  check(win.document.activeElement === $(".track input"), "Keyboard focus survives the end of replay");
   log.dataset.complete = "true";
 }
 </script>

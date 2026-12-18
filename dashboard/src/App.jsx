@@ -3,7 +3,7 @@ import { Skyline } from "./Skyline";
 import { History } from "./History";
 import { byReturn, identicalBooks, leaderGap, percentagePoints, bookStats,
   readSnapshot, defaultView, filterTargets, pageOf, freshness } from "./metrics";
-import { buildPlot, dayLabel, markerAt, standingsAt, tradingDates } from "./race";
+import { buildPlot, dayLabel, markerAt, replayLead, standingsAt, tradingDates } from "./race";
 import { ReplayNotice, Timeline, usePlayhead, useReplay } from "./Replay";
 
 // Keys stay fixed across rankings, holdings, targets and chart tooltips.
@@ -417,7 +417,7 @@ function Comparison({ books, start, budget, display }) {
   const standings = useMemo(() => standingsAt(books, selectedDate), [books, selectedDate]);
   const twins = useMemo(() => identicalBooks(standings), [standings]);
   const benchmark = standings.find(b => b.name === "buy_and_hold");
-  const { leaders, gap } = leaderGap(standings, twins);
+  const { leaders, gap } = replay.past ? replayLead(standings) : leaderGap(standings, twins);
   const runnerUp = standings.find(b => Number.isFinite(b.cum_ret) && !leaders.includes(b));
   function viewStandings(day) {
     replay.seek(day);
