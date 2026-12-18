@@ -1,0 +1,71 @@
+<!doctype html>
+<!-- Run npm run dev in dashboard and open /scripts/interactions.html.
+     This page exercises the real ledger in the current browser, with sample data only. -->
+<meta charset="utf-8">
+<title>Paper Ledger interaction checks</title>
+<div id="root"></div>
+<script type="module">
+if (location.search === "?frame") {
+  const { default: React } = await import("react");
+  const { createRoot } = await import("react-dom/client");
+  const { Ledger } = await import("../src/App.jsx");
+  await import("../src/index.css");
+  document.documentElement.style.scrollBehavior = "auto";
+  const root = createRoot(document.querySelector("#root"));
+  window.render = data => root.render(React.createElement(Ledger, { data, sample: true }));
+} else {
+  run().catch(error => document.querySelector("#root").textContent = error.stack || error);
+}
+
+async function run() {
+  const sample = await (await fetch("/sample-data.json")).json();
+  const log = document.querySelector("#root");
+  const frame = document.createElement("iframe");
+  frame.src = "?frame";
+  document.body.append(frame);
+  const win = frame.contentWindow;
+  const $ = selector => win.document.querySelector(selector);
+  const settle = () => new Promise(resolve => win.requestAnimationFrame(() =>
+    win.requestAnimationFrame(() => win.requestAnimationFrame(resolve))));
+  async function waitFor(condition) {
+    const limit = performance.now() + 6000;
+    while (!condition()) {
+      if (performance.now() > limit) throw Error("Timed out waiting for " + condition);
+      await new Promise(resolve => setTimeout(resolve, 20));
+    }
+  }
+  let serial = 0;
+  async function show(width, height, data = sample) {
+    frame.width = width;
+    frame.height = height;
+    const experiment_id = "check-" + ++serial;
+    win.render({ ...data, experiment_id });
+    await waitFor(() => $("footer")?.textContent.includes(experiment_id));
+    win.scrollTo(0, 0);
+    await settle();
+  }
+  function check(ok, name) {
+    const line = document.createElement("div");
+    line.textContent = (ok ? "PASS " : "FAIL ") + name;
+    log.append(line);
+  }
+  await waitFor(() => win.render);
+  await show(1280, 1350, { ...sample, trades: [], targets: [] });
+  for (const id of ["orders", "targets", "orders"]) {
+    $('nav a[href="#' + id + '"]').click();
+    await settle();
+    check($("nav a[aria-current]").hash === "#" + id, "Active link at the bottom of the page: " + id);
+  }
+
+  await show(844, 390);
+  const link = $('nav a[href="#comparison"]');
+  const box = link.getBoundingClientRect();
+  check(link.contains(win.document.elementFromPoint(box.x + 5, box.y + 10)), "Landscape header is clickable");
+  for (const width of [820, 2560]) {
+    await show(width, 1080);
+    const sun = $(".sun canvas").getBoundingClientRect();
+    check(Math.abs((sun.width / 426) / (sun.height / 420) - 1) < .01, "Round sun at " + width);
+  }
+  log.dataset.complete = "true";
+}
+</script>

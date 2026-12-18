@@ -620,16 +620,20 @@ function Navigation() {
     let frame, lastProgress;
     function update() {
       frame = null;
-      const top = Math.max(0, header.getBoundingClientRect().bottom) + 24;
+      const headerBottom = Math.max(0, header.getBoundingClientRect().bottom);
       const progress = Math.min(1, Math.max(0, window.scrollY / snapshot.offsetHeight));
-      const current = SECTIONS.findLast(([id]) => document.getElementById(id).getBoundingClientRect().top <= top);
+      const current = SECTIONS.findLast(([id]) => document.getElementById(id).getBoundingClientRect().top <= headerBottom + 24);
       const bottom = window.scrollY > 0 && window.scrollY + window.innerHeight >= root.scrollHeight - 2;
       header.classList.toggle("scrolled", window.scrollY > 12);
       if (progress !== lastProgress) {
         snapshot.style.setProperty("--progress", progress);
         lastProgress = progress;
       }
-      setActive(bottom ? "targets" : current?.[0] || "comparison");
+      // Several anchors can share the final scroll position on a tall screen.
+      // Honor the requested section while its heading is still in view.
+      const anchor = bottom && SECTIONS.find(([id]) => window.location.hash === "#" + id);
+      const anchored = anchor && document.getElementById(anchor[0]).getBoundingClientRect().top >= headerBottom;
+      setActive(anchored ? anchor[0] : bottom ? "targets" : current?.[0] || "comparison");
     }
     function schedule() {
       frame ??= requestAnimationFrame(update);
@@ -639,11 +643,13 @@ function Navigation() {
     observer.observe(document.querySelector("main"));
     observer.observe(snapshot);
     window.addEventListener("scroll", schedule, { passive: true });
+    window.addEventListener("hashchange", schedule);
     window.addEventListener("resize", schedule);
     update();
     return () => {
       observer.disconnect();
       window.removeEventListener("scroll", schedule);
+      window.removeEventListener("hashchange", schedule);
       window.removeEventListener("resize", schedule);
       cancelAnimationFrame(frame);
     };
