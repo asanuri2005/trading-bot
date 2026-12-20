@@ -199,6 +199,41 @@ test("chart readout labels each mark even when one book has no point", () => {
   assert.equal(tooltip({ active: false }), "");
 });
 
+test("the first close shows published costs, including zero and unavailable values", () => {
+  const opening = strategies => render({ ...sample, strategies }, { sample: true })
+    .match(/class="graph">([\s\S]*?)class="standings"/)[1];
+  const book = sample.strategies[0];
+  const first = { ...book, series: book.series.slice(0, 1) };
+  assert.match(opening([{ ...book, series: [] }]), /Starting equity.*\$12,000\.00/);
+  assert.match(opening([{ ...first, costs: 2.88 }]), /Opening costs.*<strong>\$2\.88/);
+  assert.match(opening([{ ...first, costs: 0 }]), /<strong>\$0\.00/);
+  assert.match(opening([{ ...first, costs: null }]), /<strong>—/);
+  assert.doesNotMatch(opening([first]), /class="trace"|NaN|Infinity/);
+});
+
+test("coincident lines keep the dashed benchmark visible and disclose the overlap", () => {
+  const strategies = sample.strategies.map(b => ({ ...b, cum_ret: 0,
+    series: b.series.map(p => ({ ...p, cum_ret: 0 })) }));
+  const html = render({ ...sample, strategies }, { sample: true });
+  const layers = [...html.matchAll(/data-series="([^"]+)"/g)].map(match => match[1]);
+  assert.equal(layers.at(-1), "buy_and_hold");
+  assert.match(html, /All 8 books share one line/);
+  assert.doesNotMatch(render(sample), /share one line/);
+});
+
+test("tied books share rank, excluding the benchmark and unknown returns", () => {
+  const strategies = sample.strategies.map(b => ({ ...b, cum_ret: null }));
+  strategies.find(b => b.name === "buy_and_hold").cum_ret = .25;
+  const active = strategies.filter(b => b.name !== "buy_and_hold");
+  active[0].cum_ret = active[1].cum_ret = .1;
+  active[2].cum_ret = -.1;
+  const html = render({ ...sample, strategies }, { sample: true });
+  const ranks = [...html.matchAll(/<small>(.*?)<\/small>/g)].map(match => match[1]);
+  assert.deepEqual(ranks, ["", "1", "1", "3", "—", "—", "—", "—"]);
+  assert.match(html, /Daily.*Cash.*Drawdown.*vs\. benchmark.*Simulated units/);
+  assert.match(html, /stroke-dasharray="7 5"/);
+});
+
 test("book colors and shapes are distinct and stay put when rankings change", () => {
   const marks = strategies => {
     const html = render({ ...sample, strategies }, { sample: true });

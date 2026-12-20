@@ -1,16 +1,8 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Skyline } from "./Skyline";
 import { byReturn, identicalBooks, leaderGap, percentagePoints, bookStats,
   readSnapshot, defaultView, filterTargets, pageOf, freshness } from "./metrics";
-import {
-  CartesianGrid,
-  Line,
-  LineChart,
-  ResponsiveContainer,
-  Tooltip,
-  XAxis,
-  YAxis,
-} from "recharts";
+import { buildPlot, dayLabel, tradingDates } from "./race";
 
 // Keys stay fixed across rankings, holdings, targets and chart tooltips.
 // Keep the neutral dash exclusive to the benchmark.
@@ -73,65 +65,86 @@ export function ChartReadout({ active, label, payload, books, metric }) {
   </div>;
 }
 
-function RaceChart({ books, metric }) {
-  const key = metric === "usd" ? "cum_pnl" : "cum_ret";
-  const fmt = metric === "usd" ? usd : pct;
-  const rows = useMemo(() => {
-    const byDate = new Map();
-    books.forEach((book) => {
-      (book.series || []).forEach((point) => {
-        if (!point.date) return;
-        if (!byDate.has(point.date)) byDate.set(point.date, { date: point.date });
-        byDate.get(point.date)[book.name] = point[key] ?? null;
-      });
-    });
-    return [...byDate.values()].sort((x, y) => x.date.localeCompare(y.date));
-  }, [books, key]);
+function RaceChart({ books, metric, dates, highlighted, highlight }) {
+  const area = useRef(null);
+  const [width, setWidth] = useState(640);
+  const [inspected, inspect] = useState(null);
+  const plot = useMemo(() => buildPlot(books, dates, metric, width), [books, dates, metric, width]);
+  const { height, left, right, x, y, lines } = plot;
+  const last = dates.length - 1, index = dates.indexOf(inspected);
+  // Draw the dashed reference over coincident paths unless a reader picks a book.
+  const foreground = highlighted || "buy_and_hold";
+  const layers = [...lines].sort((a, b) => (a.name === foreground) - (b.name === foreground));
+  const overlap = lines.length > 1 && lines.every(line => line.path === lines[0].path);
+  useEffect(() => {
+    const observer = new ResizeObserver(([entry]) => setWidth(Math.max(200, entry.contentRect.width)));
+    observer.observe(area.current);
+    return () => observer.disconnect();
+  }, []);
 
-  if (rows.length < 2) {
-    return (
-      <div className="empty">
-        <strong>Not enough history to chart yet</strong>
-        The reporter adds one point per market day. Check back after the next market close.
-      </div>
-    );
+  function probe(event) {
+    const box = event.currentTarget.getBoundingClientRect();
+    const px = (event.clientX - box.left) * width / box.width;
+    const py = (event.clientY - box.top) * (height + 50) / box.height - 12;
+    const i = Math.max(0, Math.min(last, Math.round(last * (px - left) / (right - left))));
+    inspect(dates[i]);
+    // Prefer the path under the pointer between dates, then the nearest mark.
+    const hit = event.target.closest("[data-series]");
+    const distance = line => line.ys[i] == null ? Infinity : Math.abs(py - line.ys[i]);
+    const nearest = lines.reduce((a, b) => distance(b) < distance(a) ? b : a);
+    highlight(hit?.dataset.series || (distance(nearest) < 12 ? nearest.name : null));
   }
-  return (
-    <ResponsiveContainer width="100%" height="100%">
-      <LineChart data={rows} margin={{ top: 8, right: 8, left: 4, bottom: 0 }}>
-        <CartesianGrid stroke="var(--line)" strokeDasharray="3 6" vertical={false} />
-        <XAxis
-          dataKey="date"
-          tick={{ fill: "var(--muted)", fontSize: 12 }}
-          tickLine={false}
-          axisLine={{ stroke: "var(--line)" }}
-          minTickGap={48}
-        />
-        <YAxis
-          tickFormatter={(v) => fmt(v)}
-          tick={{ fill: "var(--muted)", fontSize: 12 }}
-          tickLine={false}
-          axisLine={false}
-          width={72}
-        />
-        <Tooltip isAnimationActive={false} filterNull={false}
-          content={<ChartReadout books={books} metric={metric} />} />
-        {books.map(book => (
-          <Line
-            key={book.name}
-            type="linear"
-            dataKey={book.name}
-            stroke={markFor(book.name).color}
-            strokeWidth={2}
-            strokeDasharray={book.name === "buy_and_hold" ? "7 4" : undefined}
-            dot={false}
-            connectNulls={false}
-            isAnimationActive={false}
-          />
-        ))}
-      </LineChart>
-    </ResponsiveContainer>
-  );
+  function clear() {
+    inspect(null);
+    highlight(null);
+  }
+  function navigate(event) {
+    if (event.key === "Escape") return clear();
+    const i = index < 0 ? last : index;
+    const next = { ArrowLeft: i - 1, ArrowDown: i - 1, ArrowRight: i + 1, ArrowUp: i + 1, Home: 0, End: last };
+    if (!Object.hasOwn(next, event.key)) return;
+    event.preventDefault();
+    highlight(null);
+    inspect(dates[Math.max(0, Math.min(next[event.key], last))]);
+  }
+
+  return <div className="chart" ref={area}
+    aria-label={metric === "ret" ? "Cumulative return" : "Cumulative profit and loss"}>
+    {plot.empty ? <div className="empty">No values available for this metric.</div> : <>
+      <svg viewBox={`0 -12 ${width} ${height + 50}`} tabIndex={0} role="slider"
+        aria-label="Inspect trading day" aria-valuemin={1} aria-valuemax={dates.length}
+        aria-valuenow={index < 0 ? dates.length : index + 1} aria-valuetext={dates[index] || dates[last]}
+        onFocus={e => { if (e.target.matches(":focus-visible")) inspect(dates[last]); }}
+        onBlur={clear} onKeyDown={navigate} onPointerMove={probe} onPointerDown={probe}
+        onPointerLeave={e => { if (e.pointerType !== "touch") clear(); }}>
+        {plot.ticks.map(tick => <g key={tick} transform={`translate(0 ${y(tick)})`}>
+          <text x={left - 10} y={4} textAnchor="end">{plot.label(tick)}</text>
+          <path d={`M${left} 0H${right}`} stroke={tick ? "var(--line)" : "#626d81"}
+            strokeDasharray={tick ? "3 5" : undefined} />
+        </g>)}
+        {plot.labels.map(i => <text key={i} x={x(i)} y={height + 30}
+          textAnchor={!i ? "start" : i === last ? "end" : "middle"}>{dayLabel(dates[i])}</text>)}
+        {layers.map(line => {
+          const mark = markFor(line.name);
+          return <g key={line.name} data-series={line.name}
+            className={!highlighted ? "" : highlighted === line.name ? "picked" : "muted"}>
+            <path className="trace" d={line.path} fill="none" stroke={mark.color}
+              strokeWidth={dates.length > 80 ? 1.8 : 2.5} strokeLinejoin="round"
+              strokeDasharray={line.name === "buy_and_hold" ? "7 5" : undefined} />
+            {line.markers.map(i => <path key={dates[i]} className="point" d={mark.path}
+              fill={mark.color} stroke="var(--ink)" strokeWidth={3} paintOrder="stroke"
+              style={{ transform: `translate(${x(i)}px, ${line.ys[i]}px)` }} />)}
+          </g>;
+        })}
+        {index >= 0 && <path pointerEvents="none" stroke="var(--muted)" strokeDasharray="3 4" d={`M${x(index)} 0v${height}`} />}
+      </svg>
+      {overlap && <p>All {lines.length} books share one line.</p>}
+      {index >= 0 && <div className="probe" role="status" style={index > last / 2 ? { left: 0 } : { right: 0 }}>
+        <ChartReadout active label={dates[index]} metric={metric} books={books}
+          payload={lines.map(line => ({ dataKey: line.name, value: line.values[index] }))} />
+      </div>}
+    </>}
+  </div>;
 }
 
 // A strategy added to the lineup later starts at zero while its rivals keep
@@ -236,43 +249,86 @@ function Dot({ name }) {
   </svg>;
 }
 
-function Comparison({ books, start, budget, display }) {
-  const [metric, setMetric] = useState("ret");
-  const twins = identicalBooks(books);
-  const benchmark = books.find(b => b.name === "buy_and_hold");
-  const { leaders, gap } = leaderGap(books, twins);
-  const runnerUp = books.find(b => Number.isFinite(b.cum_ret) && !leaders.includes(b));
-  return <section className="panel" id="comparison">
-    <div className="head">
-      <h2>Simulated books</h2>
-      <ChartMetric metric={metric} onChange={setMetric} />
-    </div>
-    <p>{usd(budget)} starting equity per book · <span className="since">Since {start || "—"}</span></p>
-    <div className="chart" aria-label={metric === "ret" ? "Cumulative return" : "Cumulative profit and loss"}>
-      <RaceChart books={books} metric={metric} />
-    </div>
-    <div className="lead">
-      {gap != null && gap > 0 && <span>{leaders.map(b => display(b.name)).join(" & ")} ahead
-        of {display(runnerUp.name)} by {percentagePoints(gap)}</span>}
-      {benchmark && <span><Dot name="buy_and_hold" />Dashed line · Buy &amp; hold</span>}
-    </div>
+function Opening({ books, firstClose, display, spot }) {
+  const amount = b => firstClose ? b.costs : b.initial_budget;
+  const values = books.map(amount).filter(Number.isFinite);
+  const max = Math.max(0, ...values);
+  return <div className="opening">
+    {books.map(b => {
+      const value = amount(b);
+      const bar = Number.isFinite(value) && max > 0 ? Math.max(0, value / max) : null;
+      return <div key={b.name} {...spot(b.name)}>
+        <span><Dot name={b.name} />{display(b.name)}</span>
+        <i aria-hidden="true">{bar !== null && <i style={{ width: bar * 100 + "%",
+          "--mark": markFor(b.name).color }} className={b.name === "buy_and_hold" ? "dashed" : undefined} />}</i>
+        <strong>{usd(value)}</strong>
+      </div>;
+    })}
+    <p>The reporter adds one point per market day. The chart opens after two closes.</p>
+  </div>;
+}
+
+// Capture offsets just before React moves the keyed rows. Open details and
+// changing warning heights make measurements from a previous render unreliable.
+class RankedList extends React.Component {
+  board = React.createRef();
+
+  getSnapshotBeforeUpdate(previous) {
+    const { books } = this.props;
+    if (previous.books.length === books.length &&
+        books.every((b, i) => previous.books[i].name === b.name)) return null;
+    const rows = this.board.current.querySelectorAll("details");
+    const focus = this.board.current.contains(document.activeElement) ? document.activeElement : null;
+    return { focus, offsets: new Map(Array.from(rows, row => [row, row.offsetTop])) };
+  }
+
+  componentDidUpdate(previous, state, snapshot) {
+    if (!snapshot) return;
+    if (snapshot.focus?.isConnected) snapshot.focus.focus({ preventScroll: true });
+    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    for (const [row, top] of snapshot.offsets) {
+      const delta = top - row.offsetTop;
+      if (delta && row.isConnected) {
+        row.animate([{ transform: `translateY(${delta}px)` }, { transform: "none" }],
+          { duration: 320, easing: "cubic-bezier(.2,.7,.3,1)" });
+      }
+    }
+  }
+
+  render() {
+    return <div ref={this.board} className="standings">{this.props.children}</div>;
+  }
+}
+
+function Standings({ books, benchmark, display, twins, ranked, spot }) {
+  const active = books.filter(b => b !== benchmark && Number.isFinite(b.cum_ret));
+  return <RankedList books={books}>
     <div className="book-row labels">
-      <span>Book / holdings</span><span>Daily</span><span title="Cumulative return">Total</span><span>Cash</span>
-      <span>Drawdown</span><span>vs. benchmark</span>
+      <h2>{ranked ? "Standings" : "Books"}</h2><span title="Cumulative return">Total</span><span>P&amp;L</span>
     </div>
     {books.map(b => {
       const { cash, drawdown, gap } = bookStats(b, benchmark);
       const positions = Object.entries(b.positions || {});
-      return <details key={b.name} className="book">
+      const rank = active.findIndex(other => Math.abs(other.cum_ret - b.cum_ret) < 1e-10) + 1;
+      return <details key={b.name} className="book" data-reference={b === benchmark} {...spot(b.name)}>
         <summary className="book-row">
-          <span className="book-title"><Dot name={b.name} />{display(b.name)}</span>
-          <span className={tone(b.day_ret)}>{pct(b.day_ret, true)}</span>
+          <span className="who">
+            {ranked && <small>{b === benchmark ? null : Number.isFinite(b.cum_ret) ? rank : "—"}</small>}
+            <span className="book-title"><Dot name={b.name} />{display(b.name)}</span>
+          </span>
           <strong className={tone(b.cum_ret)}>{pct(b.cum_ret, true)}</strong>
-          <span data-label="Cash">{pct(cash)}</span>
-          <span data-label="Drawdown">{pct(drawdown)}</span>
-          <span data-label="vs. benchmark">{percentagePoints(gap)}</span>
+          <span>{usd(b.cum_pnl, true)}</span>
+          <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true">
+            <path d="M3 6l5 5 5-5" fill="none" stroke="currentColor" strokeWidth="1.6" />
+          </svg>
         </summary>
         <div className="expanded">
+          <dl>
+            <div><dt>Daily</dt><dd className={tone(b.day_ret)}>{pct(b.day_ret, true)}</dd></div>
+            <div><dt>Cash</dt><dd>{pct(cash)}</dd></div>
+            <div><dt>Drawdown</dt><dd>{pct(drawdown)}</dd></div>
+            <div><dt>vs. benchmark</dt><dd>{percentagePoints(gap)}</dd></div>
+          </dl>
           <p>Equity {usd(b.equity)} · Cash {usd(b.cash)} · Invested {usd(b.capital)} · P&amp;L {usd(b.cum_pnl, true)} · Daily costs {usd(b.costs)}</p>
           {twins[b.name] && <p>Matching current holdings and published return history with {twins[b.name].map(display).join(", ")}.</p>}
           <h3>Simulated units</h3>
@@ -283,6 +339,58 @@ function Comparison({ books, start, budget, display }) {
       </details>;
     })}
     {!books.length && <p>No simulated books available.</p>}
+  </RankedList>;
+}
+
+function Comparison({ books, start, budget, display }) {
+  const [metric, setMetric] = useState("ret");
+  const [switching, setSwitching] = useState(false);
+  const [pointer, highlight] = useState(null);
+  const [focused, focus] = useState(null);
+  const selected = pointer || focused;
+  const highlighted = books.some(b => b.name === selected) ? selected : null;
+  const spot = name => ({
+    "data-highlighted": name === highlighted,
+    onPointerEnter: () => highlight(name),
+    onPointerLeave: () => highlight(null),
+    onFocus: () => { highlight(null); focus(name); },
+    onBlur: () => focus(null),
+  });
+  function switchMetric(next) {
+    if (next === metric) return;
+    setSwitching(true);
+    setMetric(next);
+  }
+  useEffect(() => {
+    if (!switching) return;
+    const timer = setTimeout(() => setSwitching(false), 500);
+    return () => clearTimeout(timer);
+  }, [metric, switching]);
+  const dates = useMemo(() => tradingDates(books), [books]);
+  const ranked = dates.length > 1, firstClose = dates.length === 1;
+  const twins = useMemo(() => identicalBooks(books), [books]);
+  const benchmark = books.find(b => b.name === "buy_and_hold");
+  const { leaders, gap } = leaderGap(books, twins);
+  const runnerUp = books.find(b => Number.isFinite(b.cum_ret) && !leaders.includes(b));
+  return <section className="panel" id="comparison" aria-label="Simulated books">
+    <div className={switching ? "race switching" : "race"}>
+      <div className="graph">
+        <div className="head">
+          <h2>{ranked ? "Strategy race" : firstClose ? "Opening costs" : "Starting equity"}</h2>
+          {ranked && <ChartMetric metric={metric} onChange={switchMetric} />}
+        </div>
+        <p>{usd(budget)} starting equity per book · <span className="since">Since {start || "—"}</span></p>
+        {ranked ? <RaceChart books={books} metric={metric} dates={dates}
+          highlighted={highlighted} highlight={highlight} />
+          : <Opening books={books} firstClose={firstClose} display={display} spot={spot} />}
+      </div>
+      <Standings books={books} benchmark={benchmark} display={display} twins={twins} ranked={ranked} spot={spot} />
+    </div>
+    <div className="lead">
+      {benchmark && <span><Dot name="buy_and_hold" />Buy &amp; hold · Reference only</span>}
+      {gap != null && gap > 0 && <span>{leaders.map(b => display(b.name)).join(" & ")} ahead
+        of {display(runnerUp.name)} by {percentagePoints(gap)}</span>}
+    </div>
   </section>;
 }
 
@@ -537,8 +645,7 @@ function benchmarkComparison(leader, reference) {
 }
 
 function Snapshot({ books, data }) {
-  const dates = new Set(books.flatMap(b => (b.series || []).map(point => point.date)).filter(Boolean));
-  const days = dates.size;
+  const days = tradingDates(books).length;
   const date = data.as_of && new Date(data.as_of + "T12:00:00Z");
   const stamp = date && Number.isFinite(date.getTime())
     ? date.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric", timeZone: "UTC" }) : "—";
