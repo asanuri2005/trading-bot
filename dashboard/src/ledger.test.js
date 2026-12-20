@@ -138,12 +138,68 @@ test("keyboard controls expose chart metric, disclosure and quick navigation", (
   assert.equal(focused, true);
 });
 
+test("the masthead identifies paper trading and snapshot age uses publication time", () => {
+  const fetched = Date.now();
+  const generated_at = new Date(fetched - 50 * 3600000).toISOString();
+  const html = render({ ...sample, generated_at }, { fetched });
+  assert.match(html, /Paper trading/);
+  assert.doesNotMatch(html, /Sample data|Fictional prices/);
+  assert.match(html, /Published 2 days ago/);
+  assert.match(html, /Fetched .* ET/);
+  assert.match(html, /href="#comparison" aria-current="location"/);
+  for (const id of ["comparison", "account", "orders", "targets"]) {
+    assert.ok(html.includes('href="#' + id + '"') && html.includes('id="' + id + '"'));
+  }
+  const missing = render({ strategies: [] }, { fetched });
+  assert.match(missing, /Published —/);
+  assert.doesNotMatch(missing, / ago|NaN|Invalid Date/);
+});
+
+test("chart readout labels each mark even when one book has no point", () => {
+  const props = {
+    active: true, label: "2026-10-28",
+    books: [{ name: "ml_logreg", display: "ML LogReg" }, { name: "buy_and_hold", display: "Buy & hold" }],
+    payload: [{ dataKey: "ml_logreg", value: .25 }],
+  };
+  const tooltip = options => renderToStaticMarkup(React.createElement(ui.ChartReadout, { ...props, ...options }));
+  assert.match(tooltip({ metric: "ret" }), /2026-10-28.*<svg.*ML LogReg.*\+25\.00%.*<svg.*Buy &amp; hold.*—/);
+  assert.match(tooltip({ metric: "usd" }), /ML LogReg.*\+\$0\.25/);
+  assert.equal(tooltip({ active: false }), "");
+});
+
+test("book colors and shapes are distinct and stay put when rankings change", () => {
+  const marks = strategies => {
+    const html = render({ ...sample, strategies }, { sample: true });
+    const keys = html.matchAll(/class="book-title">.*?fill="([^"]+)" d="([^"]+)".*?<\/svg>([^<]+)/g);
+    return new Map(Array.from(keys, ([, color, path, name]) => [name, { color, path }]));
+  };
+  const original = marks(sample.strategies);
+  assert.equal(original.size, 8);
+  for (const key of ["color", "path"]) {
+    assert.equal(new Set(Array.from(original.values(), mark => mark[key])).size, 8);
+  }
+  const reversed = sample.strategies.map(book => ({ ...book, cum_ret: -book.cum_ret }));
+  assert.deepEqual(marks(reversed), original);
+});
+
 test("fetch errors, stale orders, dry-run and skipped execution are visible together", () => {
   const html = render({ ...sample, stale_publication: true, orders_refreshed: false,
     missing_inputs: ["SIM01"], execution: { dry_run: true, status: "skipped", reason: "open orders" } },
     { error: true });
   for (const phrase of ["Refresh failed", "Publication overdue", "Order refresh stale",
     "Dry run", "Execution skipped", "open orders", "SIM01"]) assert.ok(html.includes(phrase), phrase);
+});
+
+test("refresh and execution warnings precede dry-run and valuation notes", () => {
+  const data = { ...sample, execution: { ...sample.execution, dry_run: true },
+    verified_closes: { "2026-10-27": ["SIM03"] } };
+  const notesOnly = render(data, { sample: true });
+  assert.match(notesOnly, /Notes.*Dry run.*Verified valuation close/);
+  assert.doesNotMatch(notesOnly, /Needs attention/);
+  const mixed = render({ ...data, execution: { ...data.execution, blocked_exits: ["SIM09"] } },
+    { sample: true, error: true });
+  assert.match(mixed, /Needs attention.*Refresh failed.*Blocked exits · SIM09.*Notes.*Dry run/);
+  assert.doesNotMatch(render(sample, { sample: true }), /Needs attention|Notes/);
 });
 
 test("unknown broker state and later attempts cannot look like an empty order history", () => {
