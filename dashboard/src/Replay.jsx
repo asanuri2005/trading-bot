@@ -100,10 +100,20 @@ export function Timeline({ replay, cursor }) {
 }
 
 export function ReplayNotice({ replay }) {
+  const { slider } = replay;
+  const button = useRef(null);
+  // React detaches this ref before removing the button. Only restore focus
+  // if the reader is still on Latest close when playback finishes.
+  const trackButton = React.useCallback(node => {
+    if (!node && button.current === document.activeElement) {
+      slider.current?.focus({ preventScroll: true });
+    }
+    button.current = node;
+  }, [slider]);
   if (!replay.past) return null;
   return <div className="replay-note">
     <span>Replay · {replay.label}</span>
-    <button onClick={() => {
+    <button ref={trackButton} onClick={() => {
       replay.seek(replay.last);
       replay.slider.current.focus({ preventScroll: true });
     }}>Latest close <span aria-hidden="true">↗</span></button>

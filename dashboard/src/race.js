@@ -1,4 +1,4 @@
-import { bookStats, byReturn, percentagePoints } from "./metrics.js";
+import { bookStats, byReturn, leaderGap, percentagePoints } from "./metrics.js";
 
 // Align by trading date, never by a book's index into its own series.
 export function tradingDates(books) {
@@ -14,6 +14,15 @@ export function standingsAt(books, date) {
     const point = history.findLast(p => p.date === date);
     return { name, display, series: history, cum_ret: point?.cum_ret, cum_pnl: point?.cum_pnl };
   }));
+}
+
+// Past closes have no holdings to compare. Use the standings' shared rank
+// for the lead text without claiming that these books held the same stocks.
+export function replayLead(standings) {
+  const [first, ...rest] = standings;
+  if (!Number.isFinite(first?.cum_ret)) return { leaders: [], gap: null };
+  const tied = rest.filter(b => Number.isFinite(b.cum_ret) && Math.abs(first.cum_ret - b.cum_ret) < 1e-10);
+  return leaderGap(standings, { [first.name]: tied.map(b => b.name) });
 }
 
 // Use the same comparison as the expanded standings, matching by close.

@@ -3,7 +3,7 @@ import { Skyline } from "./Skyline";
 import { History } from "./History";
 import { byReturn, identicalBooks, leaderGap, percentagePoints, bookStats,
   readSnapshot, defaultView, filterTargets, pageOf, freshness } from "./metrics";
-import { buildPlot, dayLabel, markerAt, standingsAt, tradingDates } from "./race";
+import { buildPlot, dayLabel, markerAt, replayLead, standingsAt, tradingDates } from "./race";
 import { ReplayNotice, Timeline, usePlayhead, useReplay } from "./Replay";
 
 // Keys stay fixed across rankings, holdings, targets and chart tooltips.
@@ -94,21 +94,37 @@ function RaceChart({ books, metric, dates, highlighted, highlight, replay, curso
     return () => observer.disconnect();
   }, []);
 
+  const clear = React.useCallback(() => {
+    inspect(null);
+    highlight(null);
+  }, [highlight]);
+  const showing = index >= 0;
+  useEffect(() => {
+    if (!showing) return;
+    function dismiss(event) {
+      if (!area.current?.contains(event.target)) clear();
+    }
+    document.addEventListener("pointerdown", dismiss, true);
+    return () => document.removeEventListener("pointerdown", dismiss, true);
+  }, [showing, clear]);
+
   function probe(event) {
     const box = event.currentTarget.getBoundingClientRect();
     const px = (event.clientX - box.left) * width / box.width;
     const py = (event.clientY - box.top) * (height + 50) / box.height - 12;
     const i = Math.max(0, Math.min(day, Math.round(last * (px - left) / (right - left))));
-    inspect(dates[i]);
+    // Touch capture can keep targeting the original point through an entire drag.
+    const touch = event.pointerType === "touch";
+    const target = touch ? document.elementFromPoint(event.clientX, event.clientY) : event.target;
+    if (!event.currentTarget.contains(target)) return clear();
     // Prefer the path under the pointer between dates, then the nearest mark.
-    const hit = event.target.closest("[data-series]");
+    const hit = target.closest("[data-series]");
     const distance = line => line.ys[i] == null ? Infinity : Math.abs(py - line.ys[i]);
     const nearest = lines.reduce((a, b) => distance(b) < distance(a) ? b : a);
-    highlight(hit?.dataset.series || (distance(nearest) < 12 ? nearest.name : null));
-  }
-  function clear() {
-    inspect(null);
-    highlight(null);
+    const name = hit?.dataset.series || (distance(nearest) < 12 ? nearest.name : null);
+    if (touch && showing && !name && event.type === "pointerdown") return clear();
+    inspect(dates[i]);
+    highlight(name);
   }
   function navigate(event) {
     if (event.key === "Escape") return clear();
@@ -128,7 +144,7 @@ function RaceChart({ books, metric, dates, highlighted, highlight, replay, curso
         aria-valuenow={index < 0 ? day + 1 : index + 1} aria-valuetext={dates[index] || dates[day]}
         onFocus={e => { if (e.target.matches(":focus-visible")) inspect(dates[day]); }}
         onBlur={clear} onKeyDown={navigate} onPointerMove={probe} onPointerDown={probe}
-        onPointerLeave={e => { if (e.pointerType !== "touch") clear(); }}>
+        onPointerCancel={clear} onPointerLeave={e => { if (e.pointerType !== "touch") clear(); }}>
         {plot.ticks.map(tick => <g key={tick} transform={`translate(0 ${y(tick)})`}>
           <text x={left - 10} y={4} textAnchor="end">{plot.label(tick)}</text>
           <path d={`M${left} 0H${right}`} stroke={tick ? "var(--line)" : "#626d81"}
@@ -401,15 +417,16 @@ function Comparison({ books, start, budget, display }) {
   const standings = useMemo(() => standingsAt(books, selectedDate), [books, selectedDate]);
   const twins = useMemo(() => identicalBooks(standings), [standings]);
   const benchmark = standings.find(b => b.name === "buy_and_hold");
-  const { leaders, gap } = leaderGap(standings, twins);
+  const { leaders, gap } = replay.past ? replayLead(standings) : leaderGap(standings, twins);
   const runnerUp = standings.find(b => Number.isFinite(b.cum_ret) && !leaders.includes(b));
   function viewStandings(day) {
     replay.seek(day);
     const slider = replay.slider.current;
     slider.focus({ preventScroll: true });
-    // On phones bring the chosen date and standings into view together.
-    const compact = window.matchMedia("(max-width: 940px), (max-height: 650px)").matches;
-    slider.closest(compact ? ".timeline" : "#comparison").scrollIntoView();
+    // In the single column layout the standings follow the timeline.
+    // In two columns they start beside the top of the chart.
+    const stacked = window.matchMedia("(max-width: 940px)").matches;
+    slider.closest(stacked ? ".timeline" : "#comparison").scrollIntoView();
   }
   return <>
     <section className="panel" id="comparison" aria-label="Simulated books">
@@ -620,16 +637,20 @@ function Navigation() {
     let frame, lastProgress;
     function update() {
       frame = null;
-      const top = Math.max(0, header.getBoundingClientRect().bottom) + 24;
+      const headerBottom = Math.max(0, header.getBoundingClientRect().bottom);
       const progress = Math.min(1, Math.max(0, window.scrollY / snapshot.offsetHeight));
-      const current = SECTIONS.findLast(([id]) => document.getElementById(id).getBoundingClientRect().top <= top);
+      const current = SECTIONS.findLast(([id]) => document.getElementById(id).getBoundingClientRect().top <= headerBottom + 24);
       const bottom = window.scrollY > 0 && window.scrollY + window.innerHeight >= root.scrollHeight - 2;
       header.classList.toggle("scrolled", window.scrollY > 12);
       if (progress !== lastProgress) {
         snapshot.style.setProperty("--progress", progress);
         lastProgress = progress;
       }
-      setActive(bottom ? "targets" : current?.[0] || "comparison");
+      // Several anchors can share the final scroll position on a tall screen.
+      // Honor the requested section while its heading is still in view.
+      const anchor = bottom && SECTIONS.find(([id]) => window.location.hash === "#" + id);
+      const anchored = anchor && document.getElementById(anchor[0]).getBoundingClientRect().top >= headerBottom;
+      setActive(anchored ? anchor[0] : bottom ? "targets" : current?.[0] || "comparison");
     }
     function schedule() {
       frame ??= requestAnimationFrame(update);
@@ -639,11 +660,13 @@ function Navigation() {
     observer.observe(document.querySelector("main"));
     observer.observe(snapshot);
     window.addEventListener("scroll", schedule, { passive: true });
+    window.addEventListener("hashchange", schedule);
     window.addEventListener("resize", schedule);
     update();
     return () => {
       observer.disconnect();
       window.removeEventListener("scroll", schedule);
+      window.removeEventListener("hashchange", schedule);
       window.removeEventListener("resize", schedule);
       cancelAnimationFrame(frame);
     };
