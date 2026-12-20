@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Skyline } from "./Skyline";
+import { History } from "./History";
 import { byReturn, identicalBooks, leaderGap, percentagePoints, bookStats,
   readSnapshot, defaultView, filterTargets, pageOf, freshness } from "./metrics";
 import { buildPlot, dayLabel, markerAt, standingsAt, tradingDates } from "./race";
@@ -402,27 +403,38 @@ function Comparison({ books, start, budget, display }) {
   const benchmark = standings.find(b => b.name === "buy_and_hold");
   const { leaders, gap } = leaderGap(standings, twins);
   const runnerUp = standings.find(b => Number.isFinite(b.cum_ret) && !leaders.includes(b));
-  return <section className="panel" id="comparison" aria-label="Simulated books">
-    <div className={switching ? "race switching" : "race"} data-playing={replay.playing}>
-      <div className="graph">
-        <div className="head">
-          <h2>{ranked ? "Strategy race" : firstClose ? "Opening costs" : "Starting equity"}</h2>
-          {ranked && <ChartMetric metric={metric} onChange={switchMetric} />}
+  function viewStandings(day) {
+    replay.seek(day);
+    const slider = replay.slider.current;
+    slider.focus({ preventScroll: true });
+    // On phones bring the chosen date and standings into view together.
+    const compact = window.matchMedia("(max-width: 940px), (max-height: 650px)").matches;
+    slider.closest(compact ? ".timeline" : "#comparison").scrollIntoView();
+  }
+  return <>
+    <section className="panel" id="comparison" aria-label="Simulated books">
+      <div className={switching ? "race switching" : "race"} data-playing={replay.playing}>
+        <div className="graph">
+          <div className="head">
+            <h2>{ranked ? "Strategy race" : firstClose ? "Opening costs" : "Starting equity"}</h2>
+            {ranked && <ChartMetric metric={metric} onChange={switchMetric} />}
+          </div>
+          <p>{usd(budget)} starting equity per book · <span className="since">Since {start || "—"}</span></p>
+          {ranked ? <RaceGraph books={books} metric={metric} dates={dates} replay={replay}
+            highlighted={highlighted} highlight={highlight} />
+            : <Opening books={books} firstClose={firstClose} display={display} spot={spot} />}
         </div>
-        <p>{usd(budget)} starting equity per book · <span className="since">Since {start || "—"}</span></p>
-        {ranked ? <RaceGraph books={books} metric={metric} dates={dates} replay={replay}
-          highlighted={highlighted} highlight={highlight} />
-          : <Opening books={books} firstClose={firstClose} display={display} spot={spot} />}
+        <Standings books={standings} benchmark={benchmark} display={display} twins={twins}
+          ranked={ranked} spot={spot} replay={replay} />
       </div>
-      <Standings books={standings} benchmark={benchmark} display={display} twins={twins}
-        ranked={ranked} spot={spot} replay={replay} />
-    </div>
-    <div className="lead">
-      {benchmark && <span><Dot name="buy_and_hold" />Buy &amp; hold · Reference only</span>}
-      {gap != null && gap > 0 && <span>{replay.past && dayLabel(replay.date) + " · "}{leaders.map(b => display(b.name)).join(" & ")} ahead
-        of {display(runnerUp.name)} by {percentagePoints(gap)}</span>}
-    </div>
-  </section>;
+      <div className="lead">
+        {benchmark && <span><Dot name="buy_and_hold" />Buy &amp; hold · Reference only</span>}
+        {gap != null && gap > 0 && <span>{replay.past && dayLabel(replay.date) + " · "}{leaders.map(b => display(b.name)).join(" & ")} ahead
+          of {display(runnerUp.name)} by {percentagePoints(gap)}</span>}
+      </div>
+    </section>
+    <History books={books} dates={dates} Mark={Dot} onView={viewStandings} />
+  </>;
 }
 
 function Pager({ page, setPage, name }) {
@@ -588,7 +600,7 @@ function Notices({ data, sample, error }) {
 }
 
 const SECTIONS = [
-  ["comparison", "Comparison"], ["account", "Exposure"], ["orders", "Orders"], ["targets", "Targets"],
+  ["comparison", "Comparison"], ["record", "History"], ["account", "Exposure"], ["orders", "Orders"], ["targets", "Targets"],
 ];
 
 function Wordmark() {
@@ -604,21 +616,20 @@ function Navigation() {
   useEffect(() => {
     const header = document.querySelector(".mast");
     const snapshot = document.querySelector(".snapshot");
-    const sections = SECTIONS.map(([id]) => document.getElementById(id));
     const root = document.documentElement;
     let frame, lastProgress;
     function update() {
       frame = null;
       const top = Math.max(0, header.getBoundingClientRect().bottom) + 24;
       const progress = Math.min(1, Math.max(0, window.scrollY / snapshot.offsetHeight));
-      const current = sections.filter(section => section.getBoundingClientRect().top <= top).at(-1);
+      const current = SECTIONS.findLast(([id]) => document.getElementById(id).getBoundingClientRect().top <= top);
       const bottom = window.scrollY > 0 && window.scrollY + window.innerHeight >= root.scrollHeight - 2;
       header.classList.toggle("scrolled", window.scrollY > 12);
       if (progress !== lastProgress) {
         snapshot.style.setProperty("--progress", progress);
         lastProgress = progress;
       }
-      setActive(bottom ? "targets" : current?.id || "comparison");
+      setActive(bottom ? "targets" : current?.[0] || "comparison");
     }
     function schedule() {
       frame ??= requestAnimationFrame(update);
