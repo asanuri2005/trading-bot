@@ -1,9 +1,41 @@
 # Changelog
 
-Notable changes to the trading bot. Each release starts a new experiment, so
-its results are compared only against books that ran under the same rules.
+Notable changes to the trading bot. A release that changes the trading rules
+starts a new experiment, so its results are compared only against books that
+ran under the same rules.
 
-## Unreleased — December 15, 2026
+## v3.1.0 — 2026-12-20
+
+A dashboard release. Trading rules, models, the stock list and the data format
+are unchanged, so it continues experiment `paper-v7-20261216-01`.
+
+### Dashboard
+- Open with the leading strategy, its gap to buy and hold and the publication
+  age, in front of a skyline that darkens on scroll.
+- Replace the Recharts chart with a strategy race beside expandable standings
+  that include opening costs. The compressed script fell from 163 to 63 kB.
+- Replay the race one trading day at a time from published closes only.
+- Show which strategies were ahead of buy and hold at each close in a daily
+  history grid, and open that day's standings from it.
+- Keep warnings that need attention apart from ordinary notes.
+- Support keyboard use, phone layouts and reduced motion throughout.
+
+### Operations
+- Optional email delivery for all 11 alarms through Amazon SNS. See
+  [Alarm delivery](GUIDE.md#alarm-delivery).
+- Contributor guidelines that limit the size of commits and pull requests.
+
+### Tests
+- 252 Python tests and 43 dashboard tests. The dashboard was checked in Chrome
+  only, not in Firefox, Safari, on a physical phone or with a screen reader.
+
+## v3.0.0 — 2026-12-15
+
+Experiment `paper-v7-20261216-01`, in a new Alpaca paper account starting at
+$100,000. The [release notes](https://github.com/asanuri2005/trading-bot/releases/tag/v3.0.0)
+give an overview. The entries below follow the two reviews before the release.
+
+### December 15 review
 
 - Preserve the last saved RSI-2 position in both standalone and ensemble decisions, including across missed sessions and late inputs. Save each ensemble vote so a later daily close cannot create or erase a near-close breakout. Use a fresh experiment ID for timing policy v7.
 - Require fresh approval for a prior price when a returned provider bar superseded an unused review. Bind previews to previous evidence and nearby prices. Refuse archived reference reuse.
@@ -15,7 +47,7 @@ its results are compared only against books that ran under the same rules.
 - Alert on rejected orders, retain blocked exits after refused sales and preserve numeric broker error codes privately. Keep skipped paper runs visible through same-session previews.
 - Add a share adjustment command with offline validation, read-only preview, lease checks, transactional audit records and compensating reversals.
 
-## December 14, 2026 local review
+### December 14 review
 
 - Record definitive submission refusals without blocking other symbols. Add leased operator recovery for independently verified nonacceptance.
 - Keep effective paper attempts visible across retries, distinguish unavailable broker data, and let reporter lease contention trigger retry.
