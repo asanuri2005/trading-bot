@@ -1,6 +1,34 @@
+import { byReturn } from "./metrics.js";
+
 // Align by trading date, never by a book's index into its own series.
 export function tradingDates(books) {
   return [...new Set(books.flatMap(b => (b.series || []).map(p => p.date)).filter(Boolean))].sort();
+}
+
+// Today's positions, cash and costs aren't part of the daily series. Only
+// expose the history through the selected close, including for drawdown.
+export function standingsAt(books, date) {
+  if (!date) return books;
+  return byReturn(books.map(({ name, display, series }) => {
+    const history = (series || []).filter(point => point.date <= date);
+    const point = history.findLast(p => p.date === date);
+    return { name, display, series: history, cum_ret: point?.cum_ret, cum_pnl: point?.cum_pnl };
+  }));
+}
+
+// Slow slightly at each close without stopping. Reduced motion advances
+// in whole days. Only the drawing uses fractions, never the reported values.
+export function replayProgress(elapsed, duration, reduced) {
+  const t = Math.min(1, elapsed / (reduced ? 650 : duration));
+  return reduced ? Math.floor(t) : t - .04 * Math.sin(2 * Math.PI * t);
+}
+
+// A gap ends the line. Don't slide a marker across missing dates.
+export function markerAt(ys, cursor) {
+  const i = Math.floor(cursor);
+  if (ys[i] == null) return null;
+  if (ys[i + 1] == null) return { index: i, y: ys[i] };
+  return { index: cursor, y: ys[i] + (ys[i + 1] - ys[i]) * (cursor - i) };
 }
 
 const shortDate = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", timeZone: "UTC" });
