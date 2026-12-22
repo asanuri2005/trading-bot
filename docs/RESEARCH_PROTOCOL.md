@@ -33,6 +33,26 @@ The combined portfolio passes only if all four hold on both lists:
 
 Idle cash earns nothing, and the Sharpe ratio uses no risk-free rate. Return, drawdown and exposure are reported beside the result and do not change it. A failure is not a reason to adjust the rules and test again on the same data.
 
+### Result, December 21, 2026
+
+The combined portfolio failed all four checks on both lists. Fills run from January 4, 2012 to December 18, 2026.
+
+| | Return a year | Sharpe | Worst drop | Average invested |
+|---|---:|---:|---:|---:|
+| **Current 50 stocks:** combined | 16.9% | 1.11 | -24.5% | 73% |
+| Buy once and hold | 19.5% | 1.01 | -32.2% | 100% |
+| Hold all, rebalanced | 20.5% | 1.15 | -35.7% | 99% |
+| **Dow, January 2012:** combined | 9.1% | 0.79 | -27.3% | 73% |
+| Buy once and hold | 12.8% | 0.83 | -35.8% | 100% |
+| Hold all, rebalanced | 14.0% | 0.90 | -36.3% | 99% |
+| **SPY** | 14.3% | 0.89 | -33.7% | 100% |
+
+- Against holding all with rebalancing, the Sharpe gap was -0.04 on the current stocks (95% interval -0.34 to 0.23) and -0.11 on the Dow (-0.33 to 0.07). The intervals include zero, so this shows no reliable lead rather than a proven shortfall.
+- Drawdowns were smaller, with about a quarter of the account in cash on average.
+- The portfolio turned over about 28 to 30 times a year. At 10 basis points per side its yearly return fell by about 1.6 points.
+- Filling at the decision close instead of the next one changed the Sharpe ratio by 0.06 or less and no conclusion.
+- An independent calculation without the lot sizing or cash book matched daily returns with a correlation above 0.999.
+
 ## Reproduction
 
 Keep the input files with the output manifest, configuration, daily results and model candidates. If the ranking evaluator rejects a valuation after walk-forward training, it saves predictions and an invalid manifest in a separate `incomplete-*` directory. These files are for diagnosis only. Correct the input and rerun in a fresh directory before evaluating or exporting candidates. Manifests capture the checked-out revision, source and dated close fingerprints, windows, policy, parameters and execution convention. File hashes distinguish working-tree changes at the same commit. Downloaded data can be revised. For exact reproduction, retain the original data privately. Do not infer readiness for model promotion from fixture results.

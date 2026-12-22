@@ -4,6 +4,14 @@ Notable changes to the trading bot. A release that changes the trading rules
 starts a new experiment, so its results are compared only against books that
 ran under the same rules.
 
+## Unreleased
+
+### Research
+- Add `combined_backtest.py`, which tests the seven active books as the one
+  netted portfolio the broker holds. It failed its preset pass mark on both the
+  current stocks and the January 2012 Dow. See the
+  [result](docs/RESEARCH_PROTOCOL.md#result-december-21-2026).
+
 ## v3.1.0 — 2026-12-20
 
 A dashboard release. Trading rules, models, the stock list and the data format
