@@ -50,7 +50,7 @@ The combined portfolio failed all four checks on both lists. Fills run from Janu
 - Against holding all with rebalancing, the Sharpe gap was -0.04 on the current stocks (95% interval -0.34 to 0.23) and -0.11 on the Dow (-0.33 to 0.07). The intervals include zero, so this shows no reliable lead rather than a proven shortfall.
 - Drawdowns were smaller, with about a quarter of the account in cash on average.
 - The portfolio turned over about 28 to 30 times a year. At 10 basis points per side its yearly return fell by about 1.6 points.
-- Filling at the decision close instead of the next one changed the Sharpe ratio by 0.06 or less and no conclusion.
+- Filling at the decision close, which is optimistic, raised the Sharpe ratio on the current stocks to 1.17, just above holding all (1.15). On the Dow it fell to 0.78, so the portfolio still fails.
 - An independent calculation without the lot sizing or cash book matched daily returns with a correlation above 0.999.
 
 ## Reproduction
