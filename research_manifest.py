@@ -34,7 +34,7 @@ def write_manifest(out, prices, cost_bps, parameters, *, filename="manifest.json
     except (OSError, subprocess.CalledProcessError):
         revision = "unavailable"
     sources = ["strategies.py", "ml_rank.py", "ml_train.py", "portfolio_backtest.py",
-               "backtest.py", "compare.py", "data_loader.py", "research_manifest.py",
+               "combined_backtest.py", "aws/src/executor_handler.py", "backtest.py", "compare.py", "data_loader.py", "research_manifest.py",
                "aws/src/shared/portfolio.py"]
     windows, hashes = {}, {}
     for symbol, frame in sorted(prices.items()):

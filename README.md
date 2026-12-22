@@ -125,6 +125,7 @@ The tree model's hyperparameters are fixed in the script before any result is se
 | --- | --- |
 | `strategies.py` | Shared strategy rules and ML features |
 | `portfolio_backtest.py` | Cash-inclusive multi-asset comparisons |
+| `combined_backtest.py` | The seven active books netted into one portfolio, against holding the same stocks |
 | `backtest.py`, `compare.py` | Single-asset research and strategy comparisons |
 | `ml_rank.py`, `models/ml_*.json` | Walk-forward training of the two ML books and their frozen models |
 | `ml_train.py`, `models/logreg.json` | The original single-stock model, kept for reference |

@@ -18,6 +18,21 @@ Report rank correlation (IC) on dates with at least five scores and nonconstant 
 
 The two ML books smooth probabilities and reserve a fixed slot per pick. Unfilled slots remain cash. Overlap is the mean sum of common portfolio weights across shared decision dates. The rotation comparator uses pre-evaluation momentum history and ranks only symbols with ML scores on that decision date. A shorter history cannot enter the comparison early on momentum alone. Buy once and daily equal weight use the same initial cohort and are separate comparisons. A required holding or target without a valuation price blocks the result.
 
+## Combined portfolio pass mark
+
+Fixed on December 21, 2026, before the first run of `combined_backtest.py`. The paper account holds seven books netted together, so that portfolio is tested as a whole from January 2012, at 5 basis points per side, with fills one close after each decision.
+
+Two stock lists are used. The 50 current stocks are flattered by hindsight. The second list is the Dow Jones Industrial Average as it stood in January 2012, chosen before the test window begins. Alcoa and United Technologies use their successor tickers (AA, RTX) and Kraft uses MDLZ. DuPont is left out because its ticker now carries Dow Chemical's history. The second list is for research only and has not been screened for trading.
+
+The combined portfolio passes only if all four hold on both lists:
+
+1. Its Sharpe ratio is higher than buying the same stocks once, holding them all with rebalancing, and SPY.
+2. The 95% interval for its Sharpe lead over both ways of holding the stocks stays above zero (paired circular block bootstrap, 21-session blocks, 2,000 draws, seed 7).
+3. It still leads both at 10 basis points per side.
+4. It leads both in each half of the period.
+
+Idle cash earns nothing, and the Sharpe ratio uses no risk-free rate. Return, drawdown and exposure are reported beside the result and do not change it. A failure is not a reason to adjust the rules and test again on the same data.
+
 ## Reproduction
 
 Keep the input files with the output manifest, configuration, daily results and model candidates. If the ranking evaluator rejects a valuation after walk-forward training, it saves predictions and an invalid manifest in a separate `incomplete-*` directory. These files are for diagnosis only. Correct the input and rerun in a fresh directory before evaluating or exporting candidates. Manifests capture the checked-out revision, source and dated close fingerprints, windows, policy, parameters and execution convention. File hashes distinguish working-tree changes at the same commit. Downloaded data can be revised. For exact reproduction, retain the original data privately. Do not infer readiness for model promotion from fixture results.
